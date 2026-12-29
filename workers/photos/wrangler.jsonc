@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "byk-photos",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "photos.byk.im", "custom_domain": true }],
+  "cache": { "enabled": true, "cross_version_cache": true },
+  "observability": { "enabled": true },
+  "kv_namespaces": [
+    // photo-albums: one entry per album, name = address on the site, value = share link.
+    { "binding": "ALBUMS", "id": "9309af133fe445b4bccf86b288682913" },
+    // photo-albums-state: what the Worker last read. Safe to empty.
+    { "binding": "STATE", "id": "f9a377e01b33431cb09c843b2e053499" },
+  ],
+}
