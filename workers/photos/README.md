@@ -18,13 +18,14 @@ album down. If it doesn't show up, <https://photos.byk.im/status.json> says why.
 
 - An album is read again when somebody visits, at most once an hour. If Google fails, the last
   good copy stays up. If most of an album vanishes, that is only believed after a second read.
+- The album list and long albums load more as you scroll.
 - Images are cached for a week. Removing a photo also clears it from Cloudflare's cache.
 - Links from the Share buttons (`photos.byk.im/<album>`) carry a proper title and picture for
   previews, then forward to the blog.
 - Reading share pages is unofficial, so Google can break it. `parseSharedAlbum` in `worker.js`
   is the only part that knows the format.
 - Videos are skipped, and Google lists only the first part of a very large album. `status.json`
-  shows both.
+  shows both. Split an album that is marked `partial` into several.
 
 ## Change the Worker
 

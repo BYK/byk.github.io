@@ -18,6 +18,10 @@ interface AlbumSummary {
   cover: Photo;
 }
 
+/** How many tiles to add at a time. The next batch goes in well before it scrolls into view. */
+const ALBUMS_AT_ONCE = 24;
+const PHOTOS_AT_ONCE = 60;
+
 const day = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "long",
@@ -33,11 +37,13 @@ const month = new Intl.DateTimeFormat("en-GB", {
 export async function showPhotos(root: HTMLElement) {
   const origin = root.dataset.origin!;
   const slug = new URLSearchParams(location.search).get("album");
+  // Read this first: the page is still short, so the browser is about to save a smaller number.
+  const top: number = history.state?.scrollY ?? 0;
   const message = find(root, "[data-message]");
   message.textContent = "Loading…";
   try {
-    if (slug) await showAlbum(root, origin, slug);
-    else await showAlbums(root, origin);
+    if (slug) await showAlbum(root, origin, slug, top);
+    else await showAlbums(root, origin, top);
     message.hidden = true;
   } catch (error) {
     console.error(error);
@@ -56,15 +62,16 @@ async function load<T>(url: string): Promise<T> {
   return response.json();
 }
 
-async function showAlbums(root: HTMLElement, origin: string) {
+async function showAlbums(root: HTMLElement, origin: string, top: number) {
   const { widths, albums } = await load<{ widths: number[]; albums: AlbumSummary[] }>(
     `${origin}/albums.json`,
   );
   if (!albums.length) throw new Error("No albums");
+  if (!root.isConnected) return;
   const template = find<HTMLTemplateElement>(root, "[data-album-template]");
-  const list = find(root, "[data-albums]");
-  albums.forEach((album, index) => {
-    const item = template.content.cloneNode(true) as DocumentFragment;
+  const grid = growAsYouScroll(find(root, "[data-albums]"), albums.length, ALBUMS_AT_ONCE, (index) => {
+    const album = albums[index];
+    const item = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
     find<HTMLAnchorElement>(item, "a").href = `/photos/?album=${album.slug}`;
     const image = find<HTMLImageElement>(item, "img");
     image.loading = index < 3 ? "eager" : "lazy";
@@ -72,11 +79,12 @@ async function showAlbums(root: HTMLElement, origin: string) {
     setImage(image, origin, album.slug, album.cover, widths, 960);
     find(item, "[data-title]").textContent = album.title;
     find(item, "[data-detail]").textContent = describe(album.count, album.from, album.to);
-    list.append(item);
+    return item;
   });
+  returnToScroll(grid, top);
 }
 
-async function showAlbum(root: HTMLElement, origin: string, slug: string) {
+async function showAlbum(root: HTMLElement, origin: string, slug: string, top: number) {
   const { title, widths, photos } = await load<{
     title: string;
     widths: number[];
@@ -98,39 +106,118 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string) {
   share.hidden = false;
   share.addEventListener("click", () => shareLink(share, title, `${origin}/${slug}`));
 
-  const links = photos.map((photo, index) => {
+  const describePhoto = (index: number) => {
+    const { taken } = photos[index];
+    return { place: `${index + 1} of ${photos.length}`, taken: taken === null ? "" : day.format(taken) };
+  };
+
+  const list = find(root, "[data-photos]");
+  const grid = growAsYouScroll(list, photos.length, PHOTOS_AT_ONCE, (index) => {
+    const photo = photos[index];
     const link = document.createElement("a");
-    const taken = photo.taken === null ? "" : day.format(photo.taken);
     link.className = "photo";
-    link.id = photo.id;
     link.href = imageUrl(origin, slug, photo, widths.at(-1)!);
-    link.dataset.taken = taken;
     link.dataset.astroReload = "";
     link.style.setProperty("--ratio", (photo.width / photo.height).toFixed(4));
     const image = document.createElement("img");
     image.loading = index < 4 ? "eager" : "lazy";
     image.decoding = "async";
     image.sizes = "(min-width: 768px) 420px, 60vw";
-    image.alt = [`Photo ${index + 1} of ${photos.length}`, taken].filter(Boolean).join(", ");
+    const { place, taken } = describePhoto(index);
+    image.alt = [`Photo ${place}`, taken].filter(Boolean).join(", ");
     setImage(image, origin, slug, photo, widths, 480);
     link.append(image);
+    link.addEventListener("click", (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+      event.preventDefault();
+      show(index);
+    });
     return link;
   });
-  find(root, "[data-photos]").append(...links);
-  setUpViewer(
-    find<HTMLDialogElement>(root, "dialog"),
-    links,
-    (link) => `${origin}/${slug}/${link.id}`,
-    title,
-  );
+
+  const show = setUpViewer(find<HTMLDialogElement>(root, "dialog"), {
+    count: photos.length,
+    id: (index) => photos[index].id,
+    fill(image, index) {
+      image.sizes = "100vw";
+      setImage(image, origin, slug, photos[index], widths, widths.at(-1)!);
+      image.alt = `Photo ${describePhoto(index).place}`;
+    },
+    caption: (index) => Object.values(describePhoto(index)).filter(Boolean).join(" · "),
+    share: (status, index, restore) =>
+      shareLink(status, title, `${origin}/${slug}/${photos[index].id}`, restore),
+    closed(index) {
+      // The viewer may have moved past what has been added to the page so far.
+      grid.growTo(index + 1);
+      const link = list.children[index] as HTMLElement;
+      link.focus({ preventScroll: true });
+      link.scrollIntoView({ block: "nearest" });
+    },
+  });
+
+  const linked = photos.findIndex((photo) => photo.id === location.hash.slice(1));
+  if (linked === -1) returnToScroll(grid, top);
+  else show(linked);
 }
 
-function setUpViewer(
-  dialog: HTMLDialogElement,
-  links: HTMLAnchorElement[],
-  linkTo: (link: HTMLAnchorElement) => string,
-  title: string,
-) {
+interface Grid {
+  growTo(count: number): void;
+  complete(): boolean;
+}
+
+/** Adds items in batches as the end of the list gets close, so a long list stays quick. */
+function growAsYouScroll(
+  list: HTMLElement,
+  total: number,
+  batch: number,
+  create: (index: number) => HTMLElement,
+): Grid {
+  let shown = 0;
+  const end = document.createElement("div");
+  list.after(end);
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) growTo(shown + batch);
+    },
+    { rootMargin: "1500px" },
+  );
+
+  function growTo(count: number) {
+    const target = Math.min(count, total);
+    const added: HTMLElement[] = [];
+    while (shown < target) added.push(create(shown++));
+    list.append(...added);
+    observer.disconnect();
+    // Observing again reports whether the end is still close, for tall screens.
+    if (shown < total) observer.observe(end);
+    else end.remove();
+  }
+
+  growTo(batch);
+  return { growTo, complete: () => shown >= total };
+}
+
+/** After Back or a reload, adds enough to get to where the visitor was. */
+function returnToScroll(grid: Grid, top: number) {
+  if (!top) return;
+  let count = ALBUMS_AT_ONCE;
+  while (!grid.complete() && document.documentElement.scrollHeight < top + innerHeight) {
+    count += PHOTOS_AT_ONCE;
+    grid.growTo(count);
+  }
+  scrollTo({ top, behavior: "instant" });
+}
+
+interface Slides {
+  count: number;
+  id(index: number): string;
+  fill(image: HTMLImageElement, index: number): void;
+  caption(index: number): string;
+  share(status: HTMLElement, index: number, restore: () => string): void;
+  closed(index: number): void;
+}
+
+function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
   const image = find<HTMLImageElement>(dialog, "img");
   const caption = find(dialog, "p");
   const previous = find<HTMLButtonElement>(dialog, "[data-prev]");
@@ -141,46 +228,28 @@ function setUpViewer(
   const setHash = (hash: string) =>
     history.replaceState(history.state, "", location.pathname + location.search + (hash && `#${hash}`));
 
-  const fill = (target: HTMLImageElement, link: HTMLAnchorElement) => {
-    const thumbnail = find<HTMLImageElement>(link, "img");
-    target.sizes = "100vw";
-    target.srcset = thumbnail.srcset;
-    target.src = link.href;
-    target.alt = thumbnail.alt;
-  };
-
-  const describeCurrent = () =>
-    [`${current + 1} of ${links.length}`, links[current].dataset.taken].filter(Boolean).join(" · ");
-
   function show(index: number) {
-    if (index < 0 || index >= links.length) return;
+    if (index < 0 || index >= slides.count) return;
     current = index;
     image.removeAttribute("srcset");
-    fill(image, links[index]);
-    caption.textContent = describeCurrent();
+    slides.fill(image, index);
+    caption.textContent = slides.caption(index);
     previous.disabled = index === 0;
-    next.disabled = index === links.length - 1;
-    setHash(links[index].id);
+    next.disabled = index === slides.count - 1;
+    setHash(slides.id(index));
     if (!dialog.open) {
       dialog.showModal();
       // Otherwise the first button starts out highlighted.
       dialog.focus();
       document.documentElement.classList.add("overflow-hidden");
     }
-    if (links[index + 1]) fill(new Image(), links[index + 1]);
+    if (index + 1 < slides.count) slides.fill(new Image(), index + 1);
   }
 
-  links.forEach((link, index) =>
-    link.addEventListener("click", (event) => {
-      if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-      event.preventDefault();
-      show(index);
-    }),
-  );
   previous.addEventListener("click", () => show(current - 1));
   next.addEventListener("click", () => show(current + 1));
   find(dialog, "[data-share]").addEventListener("click", () =>
-    shareLink(caption, title, linkTo(links[current]), describeCurrent),
+    slides.share(caption, current, () => slides.caption(current)),
   );
   find(dialog, "[data-close]").addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", (event) => {
@@ -189,8 +258,7 @@ function setUpViewer(
   dialog.addEventListener("close", () => {
     document.documentElement.classList.remove("overflow-hidden");
     setHash("");
-    links[current]?.focus({ preventScroll: true });
-    links[current]?.scrollIntoView({ block: "nearest" });
+    slides.closed(current);
   });
   dialog.addEventListener("keydown", (event) => {
     if (event.key === "ArrowLeft") show(current - 1);
@@ -212,7 +280,7 @@ function setUpViewer(
     show(current + (across < 0 ? 1 : -1));
   });
 
-  show(links.findIndex((link) => link.id === location.hash.slice(1)));
+  return show;
 }
 
 /** Shares the Worker's address, because that is the one with a proper preview. */

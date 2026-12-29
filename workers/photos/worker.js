@@ -27,6 +27,7 @@ const PREVIEW_WIDTH = 1200;
 const HOUR = 60 * 60;
 const WEEK = 7 * 24 * HOUR;
 const REFRESH_AFTER_MS = HOUR * 1000;
+const RETRY_AFTER_MS = 5 * 60 * 1000;
 /** Bigger drops than this are only believed once a later read agrees. */
 const SMALL_DROP = 5;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -57,35 +58,30 @@ export default {
 // ---- Pages -----------------------------------------------------------------------------
 
 async function listAlbums(env, ctx) {
-  const { slugs } = await listedSlugs(env);
-  const states = await Promise.all(slugs.map((slug) => env.STATE.get(slug, "json")));
+  const [{ slugs }, saved] = await Promise.all([listedSlugs(env), savedSummaries(env)]);
   // Reading an album takes most of the free plan's 10 ms of CPU, so each request reads only the
   // one that has waited longest.
-  const oldest = states.reduce(
-    (best, state, i) => (checkedAt(state) < checkedAt(states[best]) ? i : best),
-    0,
+  const oldest = slugs.reduce(
+    (best, slug) => (checkedAt(saved.get(slug)) < checkedAt(saved.get(best)) ? slug : best),
+    slugs[0],
   );
-  if (slugs.length) states[oldest] = await currentState(slugs[oldest], env, ctx, states[oldest]);
-  ctx.waitUntil(forgetUnlisted(slugs, env, ctx));
+  if (oldest && isStale(saved.get(oldest))) {
+    saved.set(oldest, summarise(await currentState(oldest, env, ctx)));
+  }
+  ctx.waitUntil(forgetUnlisted(slugs, [...saved.keys()], env, ctx));
   // While new albums are still waiting for their turn, let the next request through to read one.
-  const waiting = states.some((state) => !state);
-  const albums = slugs
-    .map((slug, i) => ({ slug, state: states[i] }))
-    .filter(({ state }) => state?.photos.length)
-    .map(({ slug, state }) => {
-      const times = state.photos.map((photo) => photo.taken).filter((time) => time !== null);
-      return {
-        slug,
-        title: state.title ?? slug,
-        count: state.photos.length,
-        from: times.length ? times.reduce((a, b) => Math.min(a, b)) : null,
-        to: times.length ? times.reduce((a, b) => Math.max(a, b)) : null,
-        cover: publicPhoto(state.photos[0]),
-      };
+  const waiting = slugs.some((slug) => !saved.get(slug));
+  return json({ widths: WIDTHS, albums: newestFirst(slugs, saved) }, 200, waiting ? 0 : 300);
+}
+
+const newestFirst = (slugs, saved) =>
+  slugs
+    .filter((slug) => saved.get(slug)?.count)
+    .map((slug) => {
+      const { title, count, from, to, cover } = saved.get(slug);
+      return { slug, title: title ?? slug, count, from, to, cover };
     })
     .sort((a, b) => (b.to ?? 0) - (a.to ?? 0));
-  return json({ widths: WIDTHS, albums }, 200, waiting ? 0 : 300);
-}
 
 async function showAlbum(slug, env, ctx) {
   if (!(await shareLink(slug, env))) return json({ error: "No such album" }, 404);
@@ -159,14 +155,10 @@ const publicPhoto = ({ id, width, height, taken }) => ({ id, width, height, take
 // ---- Images ----------------------------------------------------------------------------
 
 async function latestCover(env) {
-  const { slugs } = await listedSlugs(env);
-  const states = await Promise.all(slugs.map((slug) => env.STATE.get(slug, "json")));
-  const newest = slugs
-    .map((slug, i) => ({ slug, photos: states[i]?.photos ?? [] }))
-    .filter(({ photos }) => photos.length)
-    .sort((a, b) => (b.photos[0].taken ?? 0) - (a.photos[0].taken ?? 0))[0];
+  const [{ slugs }, saved] = await Promise.all([listedSlugs(env), savedSummaries(env)]);
+  const [newest] = newestFirst(slugs, saved);
   return newest
-    ? serveImage(newest.slug, newest.photos[0].id, undefined, env, 24 * HOUR)
+    ? serveImage(newest.slug, newest.cover.id, undefined, env, 24 * HOUR)
     : text("Not found", 404);
 }
 
@@ -202,22 +194,58 @@ async function serveImage(slug, id, width, env, maxAge = WEEK) {
 // ---- Albums ----------------------------------------------------------------------------
 
 async function listedSlugs(env) {
-  const { keys } = await env.ALBUMS.list();
-  const names = keys.map((key) => key.name);
+  const names = (await listKeys(env.ALBUMS)).map((key) => key.name);
   return {
     slugs: names.filter((name) => SLUG.test(name)),
     badNames: names.filter((name) => !SLUG.test(name)),
   };
 }
 
+/**
+ * What the album list needs is kept as metadata on each saved album. Listing the keys returns it
+ * for up to 1,000 albums at once, so none of them has to be opened.
+ */
+async function savedSummaries(env) {
+  return new Map((await listKeys(env.STATE)).map(({ name, metadata }) => [name, metadata]));
+}
+
+function summarise(state) {
+  const times = state.photos.map((photo) => photo.taken).filter((time) => time !== null);
+  return {
+    // KV allows 1,024 bytes of metadata.
+    title: state.title?.slice(0, 150) ?? null,
+    count: state.photos.length,
+    from: times.length ? times.reduce((a, b) => Math.min(a, b)) : null,
+    to: times.length ? times.reduce((a, b) => Math.max(a, b)) : null,
+    cover: state.photos.length ? publicPhoto(state.photos[0]) : null,
+    checkedAt: state.checkedAt,
+  };
+}
+
+async function listKeys(namespace) {
+  const keys = [];
+  let cursor;
+  do {
+    const page = await namespace.list({ cursor });
+    keys.push(...page.keys);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return keys;
+}
+
 const shareLink = async (slug, env) => (SLUG.test(slug) ? env.ALBUMS.get(slug, { cacheTtl: 60 }) : null);
 
-const checkedAt = (state) => state?.checkedAt ?? 0;
+const checkedAt = (saved) => saved?.checkedAt ?? 0;
+
+/** Works for a saved album and for its summary. One that couldn't be read is tried again sooner. */
+const isStale = (saved) =>
+  Date.now() - checkedAt(saved) >=
+  (saved?.count || saved?.photos?.length ? REFRESH_AFTER_MS : RETRY_AFTER_MS);
 
 /** The saved copy, refreshed in the background when it's old. Waits only for a new album. */
-async function currentState(slug, env, ctx, known) {
-  const saved = known ?? (await env.STATE.get(slug, "json"));
-  if (saved && Date.now() - saved.checkedAt < REFRESH_AFTER_MS) return saved;
+async function currentState(slug, env, ctx) {
+  const saved = await env.STATE.get(slug, "json");
+  if (!isStale(saved)) return saved;
   const refreshing = refresh(slug, saved, env, ctx);
   if (!saved?.photos.length) return refreshing;
   ctx.waitUntil(refreshing);
@@ -252,7 +280,7 @@ async function refresh(slug, saved, env, ctx) {
     next = { ...(saved ?? empty), checkedAt: now, dropSeen: false, problem: error.message };
     console.error("Album failed", slug, error.message);
   }
-  await env.STATE.put(slug, JSON.stringify(next));
+  await env.STATE.put(slug, JSON.stringify(next), { metadata: summarise(next) });
   if (removed.length)
     await purge(
       removed.map((photo) => `photo-${photo.id}`),
@@ -262,9 +290,8 @@ async function refresh(slug, saved, env, ctx) {
 }
 
 /** Drops what we saved for albums that were taken out of the ALBUMS namespace. */
-async function forgetUnlisted(slugs, env, ctx) {
-  const { keys } = await env.STATE.list();
-  for (const { name } of keys) {
+async function forgetUnlisted(slugs, savedSlugs, env, ctx) {
+  for (const name of savedSlugs) {
     if (slugs.includes(name)) continue;
     await env.STATE.delete(name);
     await purge([`album-${name}`], ctx);

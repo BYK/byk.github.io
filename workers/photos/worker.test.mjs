@@ -27,15 +27,29 @@ function sharePage(photos, { title = "Istanbul", next = "" } = {}) {
 
 function kv(entries = {}) {
   const map = new Map(Object.entries(entries));
+  const metadata = new Map();
+  let reads = 0;
   return {
     map,
+    reads: () => reads,
     get: async (key, type) => {
+      reads++;
       const value = map.get(key) ?? null;
       return value && (type === "json" || type?.type === "json") ? JSON.parse(value) : value;
     },
-    put: async (key, value) => void map.set(key, value),
+    put: async (key, value, options) => {
+      assert.ok(JSON.stringify(options?.metadata ?? {}).length <= 1024);
+      map.set(key, value);
+      metadata.set(key, options?.metadata);
+    },
     delete: async (key) => void map.delete(key),
-    list: async () => ({ keys: [...map.keys()].sort().map((name) => ({ name })) }),
+    // Two at a time, to exercise paging.
+    list: async ({ cursor = 0 } = {}) => {
+      const names = [...map.keys()].sort();
+      const keys = names.slice(cursor, cursor + 2).map((name) => ({ name, metadata: metadata.get(name) }));
+      const list_complete = cursor + 2 >= names.length;
+      return { keys, list_complete, ...(list_complete ? {} : { cursor: cursor + 2 }) };
+    },
   };
 }
 
@@ -215,4 +229,21 @@ test("reads one album per request, and isn't cached until every new album has be
     [3, "public, max-age=300", 3],
     [3, "public, max-age=300", 3],
   ]);
+});
+
+test("lists many albums without opening any of them", async () => {
+  for (let i = 0; i < 9; i++) env.ALBUMS.map.set(`album-${i}`, LINK);
+  for (let i = 0; i < 10; i++) await get("/albums.json");
+  const before = env.STATE.reads();
+  assert.equal((await getJson("/albums.json")).albums.length, 10);
+  assert.equal(env.STATE.reads(), before);
+});
+
+test("tries a failed new album again after five minutes, so a corrected link shows up soon", async () => {
+  env.ALBUMS.map.set("istanbul", "https://example.com/oops");
+  assert.equal((await getJson("/albums.json")).albums.length, 0);
+  env.ALBUMS.map.set("istanbul", LINK);
+  assert.equal((await getJson("/albums.json")).albums.length, 0);
+  now += 5 * 60 * 1000;
+  assert.equal((await getJson("/albums.json")).albums.length, 1);
 });
