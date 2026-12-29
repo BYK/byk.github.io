@@ -1,0 +1,127 @@
+.photo-rows {
+  --row: 100px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.photo-rows::after {
+  content: "";
+  flex-grow: 1000000;
+}
+
+/* Every photo grows in proportion to its shape, so each row lines up without cropping. */
+.photo-rows > a {
+  flex: calc(var(--ratio) * 100) 1 calc(var(--ratio) * var(--row));
+  max-width: 100%;
+  aspect-ratio: var(--ratio);
+}
+
+@media (min-width: 768px) {
+  .photo-rows {
+    --row: 240px;
+    gap: 10px;
+  }
+}
+
+.photo {
+  display: block;
+  overflow: hidden;
+  border-radius: 6px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--color-pacamara-secondary) 18%, transparent),
+    color-mix(in srgb, var(--color-pacamara-accent) 18%, transparent)
+  );
+}
+
+.photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.photo:focus-visible,
+.viewer button:focus-visible {
+  outline: 3px solid var(--color-pacamara-secondary);
+  outline-offset: 2px;
+}
+
+.viewer {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: #fff;
+  background: var(--color-pacamara-dark);
+  outline: none;
+  touch-action: pan-y pinch-zoom;
+}
+
+.viewer img {
+  position: absolute;
+  inset: 56px 0 48px;
+  width: 100%;
+  height: calc(100% - 104px);
+  object-fit: contain;
+}
+
+.viewer button {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 9999px;
+  background: rgb(0 14 20 / 55%);
+  cursor: pointer;
+}
+
+.viewer button:hover {
+  color: var(--color-pacamara-accent);
+}
+
+.viewer button:disabled {
+  visibility: hidden;
+}
+
+.viewer svg {
+  width: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.viewer [data-close] {
+  top: 4px;
+  right: 8px;
+}
+
+.viewer [data-share] {
+  top: 4px;
+  right: 64px;
+}
+
+.viewer [data-prev] {
+  left: 8px;
+  top: calc(50% - 24px);
+}
+
+.viewer [data-next] {
+  right: 8px;
+  top: calc(50% - 24px);
+}
+
+.viewer p {
+  position: absolute;
+  inset: auto 16px 14px;
+  text-align: center;
+  font-size: 14px;
+  opacity: 0.75;
+}

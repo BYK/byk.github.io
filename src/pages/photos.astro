@@ -1,0 +1,74 @@
+---
+import Base from "../layouts/Base.astro";
+import Viewer from "../components/photos/Viewer.astro";
+import config from "../config.mjs";
+import "../css/photos.css";
+
+const page = {
+  data: {
+    title: "Photos",
+    description: "Photo albums by Burak Yigit Kaya.",
+    image: { src: `${config.photos}/latest.jpg` },
+  },
+};
+---
+
+<Base postData={page}>
+  <main
+    class="container mx-auto max-w-screen-xl px-7 py-10 mb-10 min-h-[60vh] text-pacamara-primary/70 dark:text-white/70"
+    data-photos-page
+    data-origin={config.photos}
+  >
+    <a href="/photos/" data-back hidden class="inline-block mb-6 text-[14px] hover:text-pacamara-accent">← All albums</a>
+    <h1 class="font-pacamara-space font-bold text-4xl lg:text-6xl leading-tight text-pacamara-dark dark:text-white">
+      <span class="gradient-underline"><span id="photos-heading" data-heading>Photos</span></span>
+    </h1>
+    <script is:inline data-astro-rerun>
+      // An album's title is only known once it has loaded, so don't flash "Photos" first.
+      if (new URLSearchParams(location.search).has("album")) {
+        document.getElementById("photos-heading").style.visibility = "hidden";
+      }
+    </script>
+    <div class="flex items-center gap-5 mt-6 mb-10 min-h-[34px] text-[14px]">
+      <p data-detail></p>
+      <button
+        data-share-album
+        hidden
+        class="bg-transparent border-pacamara-secondary border-[1px] leading-none rounded-full py-2 px-4 text-pacamara-primary dark:text-pacamara-secondary cursor-pointer hover:bg-pacamara-accent hover:border-pacamara-accent transition-all duration-300"
+        >Share</button
+      >
+    </div>
+    <p data-message role="status"></p>
+    <noscript><p>The albums need JavaScript to load.</p></noscript>
+    <ul data-albums class="grid gap-x-10 gap-y-14 sm:grid-cols-2 lg:grid-cols-3"></ul>
+    <div data-photos class="photo-rows"></div>
+    <template data-album-template>
+      <li>
+        <a class="group block">
+          <img
+            alt=""
+            sizes="(min-width: 1024px) 380px, (min-width: 640px) 45vw, 90vw"
+            class="w-full aspect-[4/3] object-cover rounded-[15px] image-shine group-hover:rotate-0"
+          />
+          <h2
+            data-title
+            class="mt-6 font-pacamara-space font-bold text-2xl text-pacamara-dark dark:text-white group-hover:text-pacamara-accent transition-all duration-300"
+          >
+          </h2>
+          <p data-detail class="mt-1 text-[14px]"></p>
+        </a>
+      </li>
+    </template>
+    <Viewer />
+  </main>
+</Base>
+
+<script>
+  import { showPhotos } from "../scripts/photos";
+
+  // Runs on the first load and after every view transition.
+  document.addEventListener("astro:page-load", () => {
+    const root = document.querySelector<HTMLElement>("[data-photos-page]");
+    if (root) showPhotos(root);
+  });
+</script>

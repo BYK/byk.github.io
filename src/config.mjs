@@ -6,6 +6,8 @@ export default {
   latestPosts: 3,
   postsPerPage: 5,
   url: "https://byk.im",
+  // Serves the albums and images for /photos. See workers/photos.
+  photos: "https://photos.byk.im",
   social: {
     facebook: "https://www.facebook.com/madBYK/",
     github: "https://github.com/BYK",
