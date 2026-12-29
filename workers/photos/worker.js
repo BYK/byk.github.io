@@ -66,7 +66,10 @@ async function listAlbums(env, ctx) {
     slugs[0],
   );
   if (oldest && isStale(saved.get(oldest))) {
-    saved.set(oldest, summarise(await currentState(oldest, env, ctx)));
+    // KV remembers a failed lookup for a minute, which would break a new album's first images.
+    // So don't look up one that the listing says isn't there.
+    const state = saved.get(oldest) ? currentState(oldest, env, ctx) : refresh(oldest, null, env, ctx);
+    saved.set(oldest, summarise(await state));
   }
   ctx.waitUntil(forgetUnlisted(slugs, [...saved.keys()], env, ctx));
   // While new albums are still waiting for their turn, let the next request through to read one.
@@ -277,7 +280,12 @@ async function refresh(slug, saved, env, ctx) {
   } catch (error) {
     removed = [];
     const empty = { title: null, photos: [], videos: 0, partial: false, readAt: null };
-    next = { ...(saved ?? empty), checkedAt: now, dropSeen: false, problem: error.message };
+    next = {
+      ...(saved ?? (await env.STATE.get(slug, "json")) ?? empty),
+      checkedAt: now,
+      dropSeen: false,
+      problem: error.message,
+    };
     console.error("Album failed", slug, error.message);
   }
   await env.STATE.put(slug, JSON.stringify(next), { metadata: summarise(next) });

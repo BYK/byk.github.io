@@ -247,3 +247,10 @@ test("tries a failed new album again after five minutes, so a corrected link sho
   now += 5 * 60 * 1000;
   assert.equal((await getJson("/albums.json")).albums.length, 1);
 });
+
+test("saves a new album before looking it up, so its first images work", async () => {
+  await get("/albums.json");
+  assert.equal(env.STATE.reads(), 0);
+  const [{ id }] = (await getJson("/albums/istanbul.json")).photos;
+  assert.equal((await get(`/istanbul/${id}/480.webp`)).status, 200);
+});
