@@ -143,6 +143,9 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string, top: n
       setImage(image, origin, slug, photos[index], widths, widths.at(-1)!);
       image.alt = `Photo ${describePhoto(index).place}`;
     },
+    thumbnail: (index) =>
+      list.children[index]?.querySelector("img")?.currentSrc ||
+      imageUrl(origin, slug, photos[index], widths[0]),
     caption: (index) => Object.values(describePhoto(index)).filter(Boolean).join(" · "),
     share: (status, index, restore) =>
       shareLink(status, title, `${origin}/${slug}/${photos[index].id}`, restore),
@@ -212,13 +215,15 @@ interface Slides {
   count: number;
   id(index: number): string;
   fill(image: HTMLImageElement, index: number): void;
+  /** A small version, usually one the page has already loaded. */
+  thumbnail(index: number): string;
   caption(index: number): string;
   share(status: HTMLElement, index: number, restore: () => string): void;
   closed(index: number): void;
 }
 
 function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
-  const image = find<HTMLImageElement>(dialog, "img");
+  let image = find<HTMLImageElement>(dialog, "img");
   const caption = find(dialog, "p");
   const previous = find<HTMLButtonElement>(dialog, "[data-prev]");
   const next = find<HTMLButtonElement>(dialog, "[data-next]");
@@ -231,8 +236,14 @@ function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
   function show(index: number) {
     if (index < 0 || index >= slides.count) return;
     current = index;
-    image.removeAttribute("srcset");
-    slides.fill(image, index);
+    // Browsers keep showing the old photo until the next one has loaded, so start with a new
+    // element, and show the thumbnail behind it in the meantime.
+    const fresh = document.createElement("img");
+    fresh.style.backgroundImage = `url("${slides.thumbnail(index)}")`;
+    fresh.addEventListener("load", () => (fresh.style.backgroundImage = ""), { once: true });
+    slides.fill(fresh, index);
+    image.replaceWith(fresh);
+    image = fresh;
     caption.textContent = slides.caption(index);
     previous.disabled = index === 0;
     next.disabled = index === slides.count - 1;

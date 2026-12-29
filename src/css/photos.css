@@ -67,6 +67,7 @@
   width: 100%;
   height: calc(100% - 104px);
   object-fit: contain;
+  background: center / contain no-repeat;
 }
 
 .viewer button {
