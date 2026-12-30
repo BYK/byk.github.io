@@ -131,6 +131,22 @@
   vertical-align: -0.38em;
 }
 
+.comments {
+  --comments-heading-font: var(--font-pacamara-space);
+  --comments-accent: var(--color-pacamara-accent);
+  --comments-accent-text: var(--color-pacamara-dark);
+  --comments-button: var(--color-pacamara-primary);
+  --comments-button-text: var(--color-pacamara-white);
+  color: var(--color-pacamara-primary);
+}
+
+.dark .comments,
+.viewer .comments {
+  --comments-button: var(--color-pacamara-accent);
+  --comments-button-text: var(--color-pacamara-dark);
+  color: var(--color-pacamara-white);
+}
+
 .image-shine {
   -webkit-mask: linear-gradient(135deg, #000c 20%, #000, #000c 80%) 100%
     100%/250% 250%;

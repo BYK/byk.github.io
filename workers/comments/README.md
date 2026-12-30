@@ -1,0 +1,51 @@
+# comments.byk.im
+
+The Cloudflare Worker behind the comments on blog posts, photo albums and photos. Each comment is
+a record in the commenter's own atproto (Bluesky) account. The Worker keeps a cache of the ones
+that point at this site, decides which to show, and serves the widget (`widget/`) to every page.
+
+## Moderate
+
+Sign in as `byk.im` at <https://byk.im/comments/>. Someone's first comment waits there. Approving
+the person lets them post freely from then on, on the blog and the gallery alike.
+
+Approvals, hides and blocks are records in the owner's account. That is why there is no admin
+password, and why the database can be rebuilt from scratch. They are public, like everything on
+atproto. So are hidden comments: this controls what the site shows, not what exists.
+
+## Set up
+
+```sh
+cd workers/comments
+pnpm install
+npx wrangler login
+pnpm db:create     # paste the printed database_id into wrangler.jsonc
+pnpm db:migrate
+pnpm run deploy    # creates comments.byk.im
+```
+
+Deploy it before the blog. Until it is there, posts and photos simply show no comments.
+
+To hear about comments awaiting approval, run `npx wrangler secret put NOTIFY_URL` and give it an
+https address that accepts a plain-text POST, such as an ntfy topic.
+
+## Good to know
+
+- Photos and albums are known by their share links, `photos.byk.im/<album>/<photo>`. Renaming an
+  album's KV entry therefore leaves its comments behind. So may removing a photo from the album
+  and adding it again.
+- `COLLECTION` and `DECISIONS` in `wrangler.jsonc` must match the scope in
+  `public/comments/client-metadata.json` at the top of the repository.
+- Another site using this should pick record names under its own domain. Signing in lets a site
+  write that type of record to your account, so with one shared name, any site could comment as
+  you on all the others.
+- Comments made with other apps are found through
+  [Constellation](https://constellation.microcosm.blue), which can also be self-hosted. Set
+  `BACKLINKS_URL` to `""` to do without.
+
+## Change the Worker or the widget
+
+```sh
+pnpm check && pnpm test
+pnpm run deploy
+```

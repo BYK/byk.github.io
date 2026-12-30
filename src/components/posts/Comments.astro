@@ -1,0 +1,20 @@
+---
+/**
+ * Comments, stored in each commenter's own atproto account and served by the
+ * Worker in workers/comments. If the Worker is unreachable this renders nothing.
+ */
+import config from "../../config.mjs";
+import { SITE_URL, documentPath } from "../../lib/standard-site";
+
+const { slug } = Astro.props;
+// The canonical URL, not the current one, so local previews show real comments.
+const subject = new URL(documentPath(slug), SITE_URL).href;
+---
+
+<section class="comments mx-auto max-w-screen-lg px-7 lg:px-0 pt-10 mb-10">
+  <site-comments id="comments" subject={subject}></site-comments>
+  <noscript>
+    <p>Comments need JavaScript.</p>
+  </noscript>
+</section>
+<script is:inline type="module" src={`${config.comments}/comments.js`}></script>

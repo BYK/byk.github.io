@@ -4,6 +4,12 @@
       ><path d="M12 15V4M8 7.5 12 3.5l4 4M6 11H5v9h14v-9h-1"></path></svg
     ></button
   >
+  <button data-comments-toggle hidden aria-expanded="false" aria-label="Comments"
+    ><svg viewBox="0 0 24 24"
+      ><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-7l-4.5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"
+      ></path></svg
+    ><span data-count></span></button
+  >
   <button data-close aria-label="Close"
     ><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"></path></svg></button
   >
@@ -18,4 +24,7 @@
     <p data-caption></p>
     <p data-details></p>
   </div>
+  <aside data-comments hidden class="comments" aria-label="Comments on this photo">
+    <site-comments subject=""></site-comments>
+  </aside>
 </dialog>

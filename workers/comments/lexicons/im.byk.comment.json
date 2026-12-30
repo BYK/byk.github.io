@@ -1,0 +1,29 @@
+{
+  "lexicon": 1,
+  "id": "im.byk.comment",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A comment on a web page.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["subject", "text", "createdAt"],
+        "properties": {
+          "subject": {
+            "type": "string",
+            "format": "uri",
+            "description": "Canonical URL of the page, without query or fragment."
+          },
+          "text": { "type": "string", "minLength": 1, "maxLength": 12000, "maxGraphemes": 3000 },
+          "parent": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "The comment this replies to."
+          },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

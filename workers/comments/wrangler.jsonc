@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "byk-comments",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-08-01",
+  // The widget (public/) is served from here, so every site uses one script tag.
+  "assets": { "directory": "./public" },
+  "routes": [{ "pattern": "comments.byk.im", "custom_domain": true }],
+  "triggers": { "crons": ["*/30 * * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "byk-comments",
+      // Printed by `pnpm db:create`.
+      "database_id": "REPLACE_WITH_DATABASE_ID"
+    }
+  ],
+  "ratelimits": [
+    { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "vars": {
+    // @byk.im. Only this account can approve, hide or block.
+    "OWNER_DID": "did:plc:kl3s4yablm3fgnxfkn47uy5r",
+    // Origins that may receive comments, comma separated. Photos and albums are known
+    // by their share links, which are on photos.byk.im.
+    "SITES": "https://byk.im,https://photos.byk.im",
+    // Record types. Also listed in each site's client-metadata.json scope.
+    "COLLECTION": "im.byk.comment",
+    "DECISIONS": "im.byk.commentDecision",
+    // Finds comments made without telling this Worker. Set to "" to turn off,
+    // or point it at your own Constellation instance.
+    "BACKLINKS_URL": "https://constellation.microcosm.blue"
+  }
+  // Optional: `wrangler secret put NOTIFY_URL` with an https URL that accepts a
+  // plain-text POST (an ntfy topic, say) to hear about comments awaiting approval.
+}
