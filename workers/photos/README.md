@@ -20,6 +20,8 @@ album down. If it doesn't show up, <https://photos.byk.im/status.json> says why.
   good copy stays up. If most of an album vanishes, that is only believed after a second read.
 - The album list and long albums load more as you scroll.
 - Images are cached for a week. Removing a photo also clears it from Cloudflare's cache.
+- The viewer shows the camera, lens and settings when the original JPEG has them. The Worker never
+  reads or shows a photo's location.
 - Links from the Share buttons (`photos.byk.im/<album>`) carry a proper title and picture for
   previews, then forward to the blog.
 - Reading share pages is unofficial, so Google can break it. `parseSharedAlbum` in `worker.js`
