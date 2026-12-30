@@ -254,3 +254,48 @@ test("saves a new album before looking it up, so its first images work", async (
   const [{ id }] = (await getJson("/albums/istanbul.json")).photos;
   assert.equal((await get(`/istanbul/${id}/480.webp`)).status, 200);
 });
+
+test("shows camera details from the start of the original, and never the location", async () => {
+  // A tiny Sony photo that also has a GPS position in it.
+  const file = Buffer.from(SONY_JPEG, "base64");
+  const [{ id }] = (await getJson("/albums/istanbul.json")).photos;
+  const path = `/istanbul/${id}/info.json`;
+  const google = globalThis.fetch;
+  let served = file;
+  let asked;
+  globalThis.fetch = async (url, init) => {
+    asked = [url, init.headers.range];
+    return new Response(served, { headers: { "content-type": "image/jpeg" } });
+  };
+
+  const response = await get(path);
+  assert.deepEqual(await response.json(), {
+    camera: "Sony ILCE-6700",
+    lens: "E 70-350mm F4.5-6.3 G OSS",
+    focalLength: "350mm",
+    aperture: "f/5.6",
+    exposure: "1/250s",
+    iso: 400,
+  });
+  assert.deepEqual(asked, [`${imageUrl("photo0")}=d`, "bytes=0-65535"]);
+  assert.match(response.headers.get("cache-control"), /max-age=604800/);
+  assert.equal(response.headers.get("access-control-allow-origin"), "*");
+
+  // Nothing to show, not a JPEG, or cut off anywhere: no details, and no error.
+  served = Buffer.from("not a photo");
+  assert.deepEqual(await getJson(path), {});
+  for (let length = 0; length < file.length; length += 7) {
+    served = file.subarray(0, length);
+    assert.equal((await get(path)).status, 200, `cut at ${length}`);
+  }
+
+  globalThis.fetch = google;
+  page = null;
+  const failed = await get(path);
+  assert.deepEqual([failed.status, failed.headers.get("cache-control")], [502, "no-store"]);
+  assert.equal((await get(`/istanbul/${"0".repeat(12)}/info.json`)).status, 404);
+  assert.equal((await get(`/other/${id}/info.json`)).status, 404);
+});
+
+const SONY_JPEG =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/4QEMRXhpZgAASUkqAAgAAAAEAA8BAgAFAAAAPgAAABABAgAKAAAARAAAAGmHBAABAAAATgAAACWIBAABAAAAzgAAAAAAAABTT05ZAABJTENFLTY3MDAABgCaggUAAQAAAJwAAACdggUAAQAAAKQAAAAniAMAAQAAAJABAAAKkgUAAQAAAKwAAAAFpAMAAQAAAA0CAAA0pAIAGgAAALQAAAAAAAAAAQAAAPoAAAAcAAAABQAAAF4BAAABAAAARSA3MC0zNTBtbSBGNC41LTYuMyBHIE9TUwACAAEAAgACAAAATgAAAAIABQADAAAA7AAAAAAAAAAyAAAAAQAAACkAAAABAAAAAAAAAAEAAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAoADwDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDjaKKK+9PkwooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/9k=";

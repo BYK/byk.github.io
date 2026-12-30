@@ -63,9 +63,9 @@
 
 .viewer img {
   position: absolute;
-  inset: 56px 0 48px;
+  inset: 56px 0 84px;
   width: 100%;
-  height: calc(100% - 104px);
+  height: calc(100% - 140px);
   object-fit: contain;
   background: center / contain no-repeat;
 }
@@ -119,10 +119,19 @@
   top: calc(50% - 24px);
 }
 
-.viewer p {
+.viewer > div {
   position: absolute;
-  inset: auto 16px 14px;
+  inset: auto 16px 10px;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  min-height: 64px;
   text-align: center;
   font-size: 14px;
-  opacity: 0.75;
+  color: rgb(255 255 255 / 80%);
+}
+
+.viewer [data-details] {
+  font-size: 12px;
+  color: rgb(255 255 255 / 65%);
 }

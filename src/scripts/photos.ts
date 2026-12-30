@@ -9,6 +9,16 @@ interface Photo {
   taken: number | null;
 }
 
+/** Any of these can be missing: not every photo keeps its camera details. */
+interface PhotoInfo {
+  camera?: string;
+  lens?: string;
+  focalLength?: string;
+  aperture?: string;
+  exposure?: string;
+  iso?: number;
+}
+
 interface AlbumSummary {
   slug: string;
   title: string;
@@ -147,6 +157,13 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string, top: n
       list.children[index]?.querySelector("img")?.currentSrc ||
       imageUrl(origin, slug, photos[index], widths[0]),
     caption: (index) => Object.values(describePhoto(index)).filter(Boolean).join(" · "),
+    async details(index) {
+      const info = await load<PhotoInfo>(`${origin}/${slug}/${photos[index].id}/info.json`);
+      const iso = info.iso && `ISO ${info.iso}`;
+      return [info.camera, info.lens, info.focalLength, info.aperture, info.exposure, iso]
+        .filter(Boolean)
+        .join(" · ");
+    },
     share: (status, index, restore) =>
       shareLink(status, title, `${origin}/${slug}/${photos[index].id}`, restore),
     closed(index) {
@@ -218,13 +235,16 @@ interface Slides {
   /** A small version, usually one the page has already loaded. */
   thumbnail(index: number): string;
   caption(index: number): string;
+  /** Camera and settings, or nothing if the photo doesn't have them. */
+  details(index: number): Promise<string>;
   share(status: HTMLElement, index: number, restore: () => string): void;
   closed(index: number): void;
 }
 
 function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
   let image = find<HTMLImageElement>(dialog, "img");
-  const caption = find(dialog, "p");
+  const caption = find(dialog, "[data-caption]");
+  const details = find(dialog, "[data-details]");
   const previous = find<HTMLButtonElement>(dialog, "[data-prev]");
   const next = find<HTMLButtonElement>(dialog, "[data-next]");
   let current = -1;
@@ -245,6 +265,7 @@ function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
     image.replaceWith(fresh);
     image = fresh;
     caption.textContent = slides.caption(index);
+    showDetails(index);
     previous.disabled = index === 0;
     next.disabled = index === slides.count - 1;
     setHash(slides.id(index));
@@ -255,6 +276,16 @@ function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
       document.documentElement.classList.add("overflow-hidden");
     }
     if (index + 1 < slides.count) slides.fill(new Image(), index + 1);
+  }
+
+  async function showDetails(index: number) {
+    details.textContent = "";
+    // Don't ask about photos that are only being flicked past.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (index !== current || !dialog.open) return;
+    // They're an extra, so a photo without them simply shows none.
+    const text = await slides.details(index).catch(() => "");
+    if (index === current) details.textContent = text;
   }
 
   previous.addEventListener("click", () => show(current - 1));

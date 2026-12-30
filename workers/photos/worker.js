@@ -7,6 +7,7 @@
  *   GET /albums.json                  every album, newest first
  *   GET /albums/<slug>.json           one album and its photos
  *   GET /<slug>/<photo>/<width>.webp  an image, only for photos in a listed album
+ *   GET /<slug>/<photo>/info.json     its camera, lens and settings, where the file has them
  *   GET /<slug>[/<photo>]             a link to share: previews get the right title and picture,
  *                                     and people are sent on to byk.im/photos
  *   GET /<slug>/<photo>/preview.jpg   the picture for those previews (some apps can't show WebP)
@@ -32,6 +33,7 @@ const RETRY_AFTER_MS = 5 * 60 * 1000;
 const SMALL_DROP = 5;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const IMAGE_ROUTE = /^\/([a-z0-9-]+)\/([0-9a-f]{12})\/(?:(\d+)\.webp|preview\.jpg)$/;
+const INFO_ROUTE = /^\/([a-z0-9-]+)\/([0-9a-f]{12})\/info\.json$/;
 const SHARE_ROUTE = /^\/([a-z0-9-]+)(?:\/([0-9a-f]{12}))?\/?$/;
 const ALBUM_ROUTE = /^\/albums\/([a-z0-9-]+)\.json$/;
 
@@ -48,6 +50,8 @@ export default {
     if (album) return showAlbum(album[1], env, ctx);
     const image = pathname.match(IMAGE_ROUTE);
     if (image) return serveImage(image[1], image[2], image[3] && Number(image[3]), env);
+    const info = pathname.match(INFO_ROUTE);
+    if (info) return showInfo(info[1], info[2], env);
     if (pathname === "/latest.jpg") return latestCover(env);
     const shared = pathname.match(SHARE_ROUTE);
     if (shared) return sharePage(shared[1], shared[2], env, ctx);
@@ -165,13 +169,19 @@ async function latestCover(env) {
     : text("Not found", 404);
 }
 
-/** Without a width, this is the JPEG for link previews. */
-async function serveImage(slug, id, width, env, maxAge = WEEK) {
-  if ((width !== undefined && !WIDTHS.includes(width)) || !(await shareLink(slug, env)))
-    return text("Not found", 404);
+/** Only photos in a listed album are found, so nothing else can be fetched through here. */
+async function findPhoto(slug, id, env) {
+  if (!(await shareLink(slug, env))) return null;
   const state = await env.STATE.get(slug, { type: "json", cacheTtl: 60 });
   const photo = state?.photos.find((candidate) => candidate.id === id);
-  if (!photo || !isImageUrl(photo.url)) return text("Not found", 404);
+  return photo && isImageUrl(photo.url) ? photo : null;
+}
+
+/** Without a width, this is the JPEG for link previews. */
+async function serveImage(slug, id, width, env, maxAge = WEEK) {
+  if (width !== undefined && !WIDTHS.includes(width)) return text("Not found", 404);
+  const photo = await findPhoto(slug, id, env);
+  if (!photo) return text("Not found", 404);
   try {
     // "rw" asks for WebP and "rj" for JPEG. Google never enlarges past the original.
     const size = width ? `w${width}-rw` : `w${PREVIEW_WIDTH}-rj`;
@@ -192,6 +202,125 @@ async function serveImage(slug, id, width, env, maxAge = WEEK) {
     console.error("Image failed", slug, id, String(error));
   }
   return text("Image unavailable", 502);
+}
+
+// ---- Camera details --------------------------------------------------------------------
+
+/** A JPEG keeps its camera details at the front, so there is no need to download the rest. */
+const INFO_BYTES = 64 * 1024;
+
+async function showInfo(slug, id, env) {
+  const photo = await findPhoto(slug, id, env);
+  if (!photo) return json({ error: "No such photo" }, 404);
+  try {
+    // "d" is the original file. The resized versions aren't sure to keep any details.
+    const file = await fetch(`${photo.url}=d`, {
+      headers: { range: `bytes=0-${INFO_BYTES - 1}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!file.ok) throw new Error(`Google answered ${file.status}`);
+    const response = json(describeCamera(readExif(await readStart(file, INFO_BYTES))), 200, WEEK);
+    response.headers.set("cache-tag", `album-${slug},photo-${id}`);
+    return response;
+  } catch (error) {
+    console.error("Details failed", slug, id, String(error));
+    return json({ error: "The details can't be read right now" }, 502);
+  }
+}
+
+/** Google may ignore the range, so stop reading once there is enough. */
+async function readStart(response, limit) {
+  const bytes = new Uint8Array(limit);
+  const reader = response.body.getReader();
+  let length = 0;
+  while (length < limit) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const part = value.subarray(0, limit - length);
+    bytes.set(part, length);
+    length += part.length;
+  }
+  await reader.cancel();
+  return bytes.subarray(0, length);
+}
+
+function describeCamera({ make = "", model = "", lens, focal, aperture, exposure, iso }) {
+  // "NIKON CORPORATION" and "NIKON D3300" become "Nikon D3300".
+  const [brand = ""] = make.split(/[ ,]/);
+  const name = brand.length > 2 ? brand[0].toUpperCase() + brand.slice(1).toLowerCase() : brand;
+  const rest = model.toLowerCase().startsWith(brand.toLowerCase()) ? model.slice(brand.length) : model;
+  const round = (value) => Number(value.toFixed(1));
+  return {
+    camera: `${name} ${rest.trim()}`.trim() || undefined,
+    // Manual lenses are often recorded as "----" and 0.
+    lens: /[a-z0-9]/i.test(lens) ? lens : undefined,
+    focalLength: focal > 0 && focal < 1e5 ? `${round(focal)}mm` : undefined,
+    aperture: aperture > 0 && aperture < 1e3 ? `f/${round(aperture)}` : undefined,
+    exposure: !(exposure > 0 && exposure < 1e5)
+      ? undefined
+      : exposure < 0.3
+        ? `1/${Math.round(1 / exposure)}s`
+        : `${round(exposure)}s`,
+    // 65535 means that the real value didn't fit.
+    iso: iso > 0 && iso < 65535 ? iso : undefined,
+  };
+}
+
+/** Reads only the tags named here. The location is never looked at. */
+function readExif(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  try {
+    if (view.getUint16(0) !== 0xffd8) return {};
+    for (let at = 2; ; at += 2 + view.getUint16(at + 2)) {
+      const marker = view.getUint16(at);
+      if (marker >> 8 !== 0xff || marker === 0xffda) return {};
+      if (marker === 0xffe1 && view.getUint32(at + 4) === 0x45786966)
+        return readTiff(bytes.subarray(at + 10));
+    }
+  } catch (error) {
+    if (error instanceof RangeError) return {}; // Cut short, or damaged.
+    throw error;
+  }
+}
+
+function readTiff(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const little = view.getUint16(0) === 0x4949;
+  const u16 = (at) => view.getUint16(at, little);
+  const u32 = (at) => view.getUint32(at, little);
+
+  function readTags(start, names) {
+    const found = {};
+    for (let i = 0; i < u16(start); i++) {
+      const at = start + 2 + i * 12;
+      const name = names[u16(at)];
+      if (!name) continue;
+      const [type, count] = [u16(at + 2), u32(at + 4)];
+      if (type === 2) {
+        const from = count > 4 ? u32(at + 8) : at + 8;
+        found[name] = new TextDecoder()
+          .decode(bytes.subarray(from, from + Math.min(count, 200)))
+          .replace(/\0[^]*$/, "")
+          .trim();
+      } else if (type === 3) found[name] = u16(at + 8);
+      else if (type === 4) found[name] = u32(at + 8);
+      else if (type === 5) found[name] = u32(u32(at + 8)) / u32(u32(at + 8) + 4);
+    }
+    return found;
+  }
+
+  const { exif, ...camera } = readTags(u32(4), { 0x010f: "make", 0x0110: "model", 0x8769: "exif" });
+  if (!exif) return camera;
+  return {
+    ...camera,
+    ...readTags(exif, {
+      0x829a: "exposure",
+      0x829d: "aperture",
+      0x8827: "iso",
+      0x920a: "focal",
+      0xa434: "lens",
+    }),
+  };
 }
 
 // ---- Albums ----------------------------------------------------------------------------
