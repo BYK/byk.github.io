@@ -19,7 +19,7 @@ atproto. So are hidden comments: this controls what the site shows, not what exi
 cd workers/comments
 pnpm install
 npx wrangler login
-pnpm db:create     # paste the printed database_id into wrangler.jsonc
+pnpm db:create     # only for a new database: put its id in wrangler.jsonc
 pnpm db:migrate
 pnpm run deploy    # creates comments.byk.im
 ```

@@ -11,8 +11,7 @@
     {
       "binding": "DB",
       "database_name": "byk-comments",
-      // Printed by `pnpm db:create`.
-      "database_id": "REPLACE_WITH_DATABASE_ID"
+      "database_id": "d3e2ddbd-a708-4f83-98eb-d394ecb35a61"
     }
   ],
   "ratelimits": [
