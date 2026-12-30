@@ -34,6 +34,7 @@ export function recordKey(name) {
 }
 
 /** The photo albums are a publication of their own, so people can follow either one. */
+export const PHOTOS_PUBLICATION_NAME = "See at BYK's";
 export const PHOTOS_PUBLICATION_RKEY = recordKey("photos");
 export const PHOTOS_PUBLICATION_URI = `at://${PUBLICATION_DID}/site.standard.publication/${PHOTOS_PUBLICATION_RKEY}`;
 
