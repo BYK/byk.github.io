@@ -13,7 +13,13 @@ Approvals, hides and blocks are records in the owner's account. That is why ther
 password, and why the database can be rebuilt from scratch. They are public, like everything on
 atproto. So are hidden comments: this controls what the site shows, not what exists.
 
-## Set up
+## Deploy
+
+Cloudflare Workers Builds deploys this Worker when a push to `master` changes `workers/comments`.
+It runs the checks and tests first, and a failure leaves the live version alone. Database
+migrations are not part of that: run `pnpm db:migrate` before pushing code that needs one.
+
+To deploy by hand, or on another Cloudflare account:
 
 ```sh
 cd workers/comments
@@ -21,7 +27,7 @@ pnpm install
 npx wrangler login
 pnpm db:create     # only for a new database: put its id in wrangler.jsonc
 pnpm db:migrate
-pnpm run deploy    # creates comments.byk.im
+pnpm run deploy
 ```
 
 Deploy it before the blog. Until it is there, posts and photos simply show no comments.
@@ -47,5 +53,4 @@ https address that accepts a plain-text POST, such as an ntfy topic.
 
 ```sh
 pnpm check && pnpm test
-pnpm run deploy
 ```
