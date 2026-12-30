@@ -3,8 +3,8 @@ import config from "../../config.mjs";
 // Tells people's atproto servers which site is asking them to sign in, and what
 // it may write to their account. Its own address is the site's client ID.
 
-// Must match COLLECTION and DECISIONS in workers/comments/wrangler.jsonc.
-const COLLECTIONS = ["im.byk.comment", "im.byk.commentDecision"];
+// Must match COLLECTION, OVERRIDES and DECISIONS in workers/comments/wrangler.jsonc.
+const COLLECTIONS = ["garden.msg.post", "garden.msg.override", "im.byk.commentDecision"];
 
 export function GET() {
   const metadata = {

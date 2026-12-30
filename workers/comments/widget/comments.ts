@@ -1,6 +1,7 @@
 /**
- * <site-comments subject="https://…"> shows and accepts comments for one page. The
- * subject may change, or start out empty. Fires "commentschange" with { subject, count }.
+ * <site-comments subject="https://…" thread="at://…"> shows and accepts comments for one page.
+ * The thread is the page's standard.site document, by default the one the page links to. The
+ * subject may also be an address below that document's. It may change, or start out empty. Fires "commentschange" with { subject, count }.
  * <site-comments-queue> finishes sign-in and is where the owner moderates.
  */
 import type { Account } from "./auth";
@@ -8,7 +9,6 @@ import css from "./style";
 
 interface Comment {
   uri: string;
-  cid: string;
   did: string;
   handle: string | null;
   subject: string;
@@ -19,6 +19,7 @@ interface Comment {
 interface Settings {
   owner: string;
   collection: string;
+  overrideCollection: string;
   decisionCollection: string;
 }
 interface Decision {
@@ -31,7 +32,7 @@ interface Decision {
 
 const API = new URL(import.meta.url).origin;
 const SIGNED_IN_KEY = "site-comments:did";
-const MAX_TEXT = 1000;
+const MAX_TEXT = 3000;
 
 type Child = Node | string | false | null | undefined;
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -92,6 +93,7 @@ abstract class Base extends HTMLElement {
       this.account &&
         this.settings &&
         this.account.did === this.settings.owner &&
+        this.account.canWrite(this.settings.overrideCollection) &&
         this.account.canWrite(this.settings.decisionCollection),
     );
   }
@@ -132,7 +134,10 @@ abstract class Base extends HTMLElement {
   }
 
   protected async decide(action: Decision["action"], target: string) {
-    const uri = await this.account!.create(this.settings!.decisionCollection, { action, target });
+    const { overrideCollection, decisionCollection } = this.settings!;
+    const uri = await (action === "hide"
+      ? this.account!.create(overrideCollection, { action, subject: target })
+      : this.account!.create(decisionCollection, { action, target }));
     await api("/decisions", uri);
   }
 
@@ -217,6 +222,8 @@ class SiteComments extends Base {
   private comments: Comment[] = [];
   private waiting: Comment[] = [];
   private pending = 0;
+  /** The address of the document the comments belong to. Null when it doesn't exist yet. */
+  private document: string | null = null;
   private replyTo: Comment | null = null;
   private draft = "";
   private subject = "";
@@ -238,6 +245,10 @@ class SiteComments extends Base {
     if (subject) await super.start();
   }
 
+  private get thread() {
+    const link = document.querySelector<HTMLLinkElement>("link[rel='site.standard.document']");
+    return this.getAttribute("thread") ?? link?.getAttribute("href") ?? "";
+  }
   private get draftKey() {
     return `site-comments:draft:${this.subject}`;
   }
@@ -266,15 +277,16 @@ class SiteComments extends Base {
 
   private async refresh() {
     const { subject } = this;
-    const query = new URLSearchParams({ subject });
-    const { comments, pending, ...settings } = await api<
-      Settings & { comments: Comment[]; pending: number }
+    const query = new URLSearchParams({ subject, thread: this.thread });
+    const { comments, pending, document, ...settings } = await api<
+      Settings & { comments: Comment[]; pending: number; document: string | null }
     >(`/comments?${query}`);
     // Someone flicking through photos may be on another one by now.
     if (subject !== this.subject) return;
     this.settings = settings;
     this.comments = comments;
     this.pending = pending;
+    this.document = document;
     this.dispatchEvent(
       new CustomEvent("commentschange", { bubbles: true, detail: { subject, count: comments.length } }),
     );
@@ -285,7 +297,7 @@ class SiteComments extends Base {
   }
 
   private async post() {
-    const { subject, draft, replyTo } = this;
+    const { subject, thread, draft, replyTo } = this;
     const text = draft.trim();
     if (!text) return;
     // The page may move on to another photo while this is being sent.
@@ -294,9 +306,11 @@ class SiteComments extends Base {
     let uri: string;
     try {
       uri = await this.account!.create(this.settings!.collection, {
-        subject,
-        text,
-        ...(replyTo && { parent: { uri: replyTo.uri, cid: replyTo.cid } }),
+        thread,
+        textContent: text,
+        ...(replyTo && { replyTo: replyTo.uri }),
+        // Says which photo in an album, for example.
+        ...(subject !== this.document && { page: subject }),
       });
     } catch (error) {
       if (here()) this.draft = draft;
@@ -388,6 +402,7 @@ class SiteComments extends Base {
 
   private composer() {
     if (!this.settings) return null;
+    if (!this.document) return h("p", { class: "hint" }, "This page isn't open for comments yet.");
     const { collection } = this.settings;
     const area = h("textarea", {
       value: this.draft,
@@ -503,14 +518,15 @@ class SiteCommentsQueue extends Base {
   protected view(): Child[] {
     if (!this.settings) return [this.messages()];
     if (!this.canModerate) {
-      const { collection, decisionCollection } = this.settings;
+      const { collection, overrideCollection, decisionCollection } = this.settings;
       const write = "?action=create&action=delete";
       return [
         h("h2", {}, "Moderate comments"),
         h("p", { class: "hint" }, "This page is for the site owner."),
         this.messages(),
         this.signInForm(
-          () => `atproto repo:${collection}${write} repo:${decisionCollection}${write}`,
+          () =>
+            ["atproto", ...[collection, overrideCollection, decisionCollection].map((c) => `repo:${c}${write}`)].join(" "),
           "Sign in",
         ),
       ];

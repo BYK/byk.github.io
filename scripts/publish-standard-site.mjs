@@ -18,11 +18,15 @@
  * them in place rather than creating duplicates. After upserting the current set, it prunes document
  * records that no longer have a matching post (deleted posts or renamed slugs)
  * so the PDS stays in sync with the published blog.
+ *
+ * Photo albums are not part of the build. They are listed by photos.byk.im, so
+ * they are read from there, and left as they are when it can't be reached.
  */
 
 import { readFile } from "node:fs/promises";
 import { argv } from "node:process";
 import { fileURLToPath } from "node:url";
+import { albumRecord, albumRkey, albumUri } from "../src/lib/atproto-records.mjs";
 
 const HANDLE = process.env.BSKY_HANDLE ?? "byk.im";
 const PASSWORD = process.env.BSKY_APP_PASSWORD;
@@ -107,29 +111,64 @@ async function uploadBlob(pds, bytes, mimeType, token) {
 }
 
 /**
- * Read a manifest blob source from the build output and upload it, returning the
+ * Read a blob source from the build output or the web and upload it, returning the
  * blob ref. Best-effort: a missing or oversized file logs a warning and returns
  * null so the record is still published — just without the image — rather than
  * failing the whole run. (The bytes ship to AT Protocol exactly as built; the
  * size cap mirrors the lexicon's 1 MB maxSize.)
  */
 async function resolveBlob(source, token, pds) {
+  const name = source.url ?? source.path;
   let bytes;
   try {
-    bytes = await readFile(new URL(source.path, DIST_URL));
+    bytes = source.url
+      ? await download(source.url)
+      : await readFile(new URL(source.path, DIST_URL));
   } catch {
-    console.warn(
-      `⚠ blob ${source.path} not found in dist/ — publishing record without it`,
-    );
+    console.warn(`⚠ blob ${name} not found — publishing record without it`);
     return null;
   }
   if (bytes.length > MAX_BLOB_BYTES) {
     console.warn(
-      `⚠ blob ${source.path} is ${bytes.length} bytes (> ${MAX_BLOB_BYTES} cap) — publishing record without it`,
+      `⚠ blob ${name} is ${bytes.length} bytes (> ${MAX_BLOB_BYTES} cap) — publishing record without it`,
     );
     return null;
   }
   return uploadBlob(pds, bytes, source.mimeType, token);
+}
+
+async function download(url) {
+  const res = await fetchWithRetry(url);
+  if (!res.ok) throw new Error(`${url} -> ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+/**
+ * The albums on photos.byk.im as documents, or null if they can't be listed.
+ * An album keeps the date it was first published here.
+ */
+export async function readAlbums(origin, existingRecords) {
+  let albums;
+  try {
+    albums = JSON.parse(new TextDecoder().decode(await download(`${origin}/albums.json`))).albums;
+  } catch (error) {
+    console.warn(`⚠ albums not listed (${error.message}) — leaving their records alone`);
+    return null;
+  }
+  if (!albums?.length) return null;
+  const published = new Map(existingRecords.map((r) => [r.uri, r.value.publishedAt]));
+  return albums.map((album) => {
+    const uri = albumUri(album.slug);
+    return {
+      rkey: albumRkey(album.slug),
+      uri,
+      record: albumRecord(album, published.get(uri) ?? new Date().toISOString()),
+      coverImage: {
+        url: `${origin}/${album.slug}/${album.cover.id}/preview.jpg`,
+        mimeType: "image/jpeg",
+      },
+    };
+  });
 }
 
 async function resolvePds(did) {
@@ -228,17 +267,22 @@ async function main() {
     );
   }
 
+  const publications = [manifest.publication, manifest.photosPublication];
+  const existing = await listAllRecords(pds, session.did, "site.standard.document");
+  const albums = await readAlbums(manifest.photosPublication.record.url, existing);
+  const documents = [...manifest.documents, ...(albums ?? [])];
+
   const records = [
-    {
-      collection: manifest.publication.record.$type,
-      rkey: manifest.publication.rkey,
-      record: manifest.publication.record,
-      uri: manifest.publication.uri,
+    ...publications.map((publication) => ({
+      collection: publication.record.$type,
+      rkey: publication.rkey,
+      record: publication.record,
+      uri: publication.uri,
       // Publication icon: blob field is `icon`.
       blobField: "icon",
-      blobSource: manifest.publication.icon,
-    },
-    ...manifest.documents.map((doc) => ({
+      blobSource: publication.icon,
+    })),
+    ...documents.map((doc) => ({
       collection: doc.record.$type,
       rkey: doc.rkey,
       record: doc.record,
@@ -277,7 +321,7 @@ async function main() {
     console.log(`✓ put ${uri}${record[blobField] ? " (+image)" : ""}`);
   }
 
-  // Prune document records with no matching post. Runs only after every current
+  // Prune document records with no matching post or album. Runs only after every current
   // record has been upserted above, so a failure mid-run never strands the blog
   // without its live records.
   let deleted = 0;
@@ -288,9 +332,11 @@ async function main() {
     );
   } else {
     const collection = manifest.documents[0].record.$type;
-    const keep = new Set(manifest.documents.map((doc) => doc.rkey));
-    const existing = await listAllRecords(pds, session.did, collection);
-    const orphans = computeOrphanRkeys(existing, keep);
+    const keep = new Set(documents.map((doc) => doc.rkey));
+    const known = albums
+      ? existing
+      : existing.filter((rec) => rec.value.site !== manifest.photosPublication.uri);
+    const orphans = computeOrphanRkeys(known, keep);
     for (const rkey of orphans) {
       await xrpcPost(
         pds,
@@ -305,7 +351,7 @@ async function main() {
   }
 
   console.log(
-    `\nDone — published 1 publication + ${manifest.documents.length} ` +
+    `\nDone — published ${publications.length} publications + ${documents.length} ` +
       `document(s)${deleted > 0 ? `, pruned ${deleted} orphan(s)` : ""}.`,
   );
 }

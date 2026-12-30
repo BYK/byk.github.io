@@ -4,6 +4,10 @@ on:
   push:
     branches: [master]
   workflow_dispatch:
+  schedule:
+    # Photo albums are added without a push. This gives new ones a standard.site record, which
+    # they need before anybody can comment on them. To do it sooner, run this by hand.
+    - cron: "23 4 * * *"
 
 # Allow this job to clone the repo and create a page deployment
 permissions:
