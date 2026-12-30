@@ -1,7 +1,7 @@
 // Run with: node --test workers/photos/worker.test.mjs
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { PHOTOS_PUBLICATION_URI, albumUri } from "../../src/lib/atproto-records.mjs";
+import { PHOTOS_PUBLICATION_URI, photosUri } from "../../src/lib/atproto-records.mjs";
 import worker, { parseSharedAlbum } from "./worker.js";
 
 const LINK = "https://photos.app.goo.gl/abc";
@@ -206,8 +206,10 @@ test("share links describe the album or photo to preview bots and send people to
   assert.match(album, /url=https:\/\/byk\.im\/photos\/\?album=istanbul"/);
   const photo = await (await get(`/istanbul/${id}`)).text();
   assert.match(photo, /Photo 2 of 3/);
-  assert.ok(album.includes(`<link rel="site.standard.document" href="${albumUri("istanbul")}">`));
-  assert.ok(!photo.includes("site.standard.document"));
+  assert.ok(album.includes(`<link rel="site.standard.document" href="${photosUri("istanbul")}">`));
+  assert.match(album, /site-comments:record" content="always"/);
+  assert.ok(photo.includes(`<link rel="site.standard.document" href="${photosUri("istanbul", id)}">`));
+  assert.match(photo, /site-comments:record" content="commented"/);
   assert.equal(await (await get("/.well-known/site.standard.publication")).text(), PHOTOS_PUBLICATION_URI);
   assert.ok(photo.includes(`og:image" content="https://photos.byk.im/istanbul/${id}/preview.jpg"`));
   assert.ok(photo.includes(`?album=istanbul#${id}`));

@@ -1,7 +1,7 @@
 /**
  * <site-comments subject="https://…" thread="at://…"> shows and accepts comments for one page.
- * The thread is the page's standard.site document, by default the one the page links to. The
- * subject may also be an address below that document's. It may change, or start out empty. Fires "commentschange" with { subject, count }.
+ * The thread is the page's standard.site document, by default the one the page links to. Both
+ * may change, or start out empty, and the subject goes last. Fires "commentschange" with { subject, count }.
  * <site-comments-queue> finishes sign-in and is where the owner moderates.
  */
 import type { Account } from "./auth";
@@ -47,7 +47,7 @@ function h<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-async function api<T>(path: string, uri?: string): Promise<T> {
+async function api<T>(path: string, uri?: string, page?: string): Promise<T> {
   const res = await fetch(
     API + path,
     uri === undefined
@@ -55,7 +55,7 @@ async function api<T>(path: string, uri?: string): Promise<T> {
       : {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ uri }),
+          body: JSON.stringify({ uri, page }),
         },
   );
   const body = await res.json();
@@ -222,8 +222,7 @@ class SiteComments extends Base {
   private comments: Comment[] = [];
   private waiting: Comment[] = [];
   private pending = 0;
-  /** The address of the document the comments belong to. Null when it doesn't exist yet. */
-  private document: string | null = null;
+  private open = false;
   private replyTo: Comment | null = null;
   private draft = "";
   private subject = "";
@@ -278,15 +277,15 @@ class SiteComments extends Base {
   private async refresh() {
     const { subject } = this;
     const query = new URLSearchParams({ subject, thread: this.thread });
-    const { comments, pending, document, ...settings } = await api<
-      Settings & { comments: Comment[]; pending: number; document: string | null }
+    const { comments, pending, open, ...settings } = await api<
+      Settings & { comments: Comment[]; pending: number; open: boolean }
     >(`/comments?${query}`);
     // Someone flicking through photos may be on another one by now.
     if (subject !== this.subject) return;
     this.settings = settings;
     this.comments = comments;
     this.pending = pending;
-    this.document = document;
+    this.open = open;
     this.dispatchEvent(
       new CustomEvent("commentschange", { bubbles: true, detail: { subject, count: comments.length } }),
     );
@@ -309,8 +308,6 @@ class SiteComments extends Base {
         thread,
         textContent: text,
         ...(replyTo && { replyTo: replyTo.uri }),
-        // Says which photo in an album, for example.
-        ...(subject !== this.document && { page: subject }),
       });
     } catch (error) {
       if (here()) this.draft = draft;
@@ -320,7 +317,7 @@ class SiteComments extends Base {
     if (here()) this.replyTo = null;
     // From here the comment exists, so a problem must not look like a failed post.
     try {
-      const { status } = await api<{ status: string }>("/comments", uri);
+      const { status } = await api<{ status: string }>("/comments", uri, subject);
       if (!here()) return;
       if (status === "pending") {
         this.notice =
@@ -402,7 +399,7 @@ class SiteComments extends Base {
 
   private composer() {
     if (!this.settings) return null;
-    if (!this.document) return h("p", { class: "hint" }, "This page isn't open for comments yet.");
+    if (!this.open) return h("p", { class: "hint" }, "This page isn't open for comments yet.");
     const { collection } = this.settings;
     const area = h("textarea", {
       value: this.draft,
@@ -482,6 +479,7 @@ class SiteComments extends Base {
 class SiteCommentsQueue extends Base {
   private pending: Comment[] = [];
   private decisions: Decision[] = [];
+  private connected = true;
 
   protected async load() {
     const auth = await import("./auth");
@@ -498,10 +496,10 @@ class SiteCommentsQueue extends Base {
   }
 
   private async refresh() {
-    const { pending, decisions, ...settings } = await api<
-      Settings & { pending: Comment[]; decisions: Decision[] }
+    const { pending, decisions, connected, ...settings } = await api<
+      Settings & { pending: Comment[]; decisions: Decision[]; connected: boolean }
     >("/queue");
-    Object.assign(this, { pending, decisions, settings });
+    Object.assign(this, { pending, decisions, connected, settings });
   }
 
   private async moderate(action: Decision["action"], target: string) {
@@ -544,6 +542,18 @@ class SiteCommentsQueue extends Base {
           this.button("Block", () => this.moderate("block", c.did)),
         ]),
       ),
+      !this.connected &&
+        h(
+          "section",
+          {},
+          h("h2", {}, "Album and photo records"),
+          h(
+            "p",
+            { class: "hint" },
+            "Albums and photos need standard.site records in your account, so that other apps can find them and their comments. Allow this site to write those records, and nothing else.",
+          ),
+          h("a", { href: `${API}/connect`, class: "page" }, "Connect your account"),
+        ),
       this.decisions.length > 0 && h("h2", {}, "Decisions"),
       this.decisions.length > 0 &&
         h(

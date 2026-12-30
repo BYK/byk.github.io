@@ -14,9 +14,11 @@ const OVERRIDES = "garden.msg.override";
 const DECISIONS = "im.byk.commentDecision";
 const PAGE = "https://byk.im/posts/hello/";
 const ALBUM = "https://photos.byk.im/trip";
-const BLOG = `at://${OWNER}/site.standard.publication/blog`;
+const PHOTO = `${ALBUM}/aaa`;
+const PHOTOS = `at://${OWNER}/site.standard.publication/photos`;
 const POST_DOC = `at://${OWNER}/site.standard.document/hello`;
 const ALBUM_DOC = `at://${OWNER}/site.standard.document/trip`;
+const PHOTO_DOC = `at://${OWNER}/site.standard.document/trip-aaa`;
 
 let mf, net;
 
@@ -40,7 +42,13 @@ async function network(request) {
     const name = url.searchParams.get("name").replace("_atproto.", "");
     return Response.json(net.dns[name] ? { Answer: [{ data: `"did=${net.dns[name]}"` }] } : {});
   }
+  if (url.hostname === "auth.example" || (url.hostname === "pds.example" && request.method === "POST")) {
+    return account(url, request);
+  }
   if (url.hostname === "pds.example") {
+    if (url.pathname.endsWith("oauth-protected-resource")) {
+      return Response.json({ authorization_servers: ["https://auth.example"] });
+    }
     const q = url.searchParams;
     if (url.pathname.endsWith("listRecords")) {
       const prefix = `at://${q.get("repo")}/${q.get("collection")}/`;
@@ -60,7 +68,68 @@ async function network(request) {
     net.notified.push(await request.text());
     return new Response("ok");
   }
+  const page = net.pages[url.origin + url.pathname];
+  if (page) return new Response(page, { headers: { "content-type": "text/html" } });
+  if (url.pathname.endsWith("preview.jpg")) return new Response("jpeg", { headers: { "content-type": "image/jpeg" } });
   return new Response(null, { status: 404 });
+}
+
+/** The owner's account server, which insists on a fresh nonce and on tokens being used once. */
+async function account(url, request) {
+  if (url.pathname.endsWith("oauth-authorization-server")) {
+    return Response.json({
+      issuer: "https://auth.example",
+      authorization_endpoint: "https://auth.example/authorize",
+      token_endpoint: "https://auth.example/token",
+      pushed_authorization_request_endpoint: "https://auth.example/par",
+    });
+  }
+  const read = (jwt) => JSON.parse(Buffer.from(jwt.split(".")[1], "base64url"));
+  const headers = { "dpop-nonce": "n1" };
+  const proof = read(request.headers.get("dpop"));
+  assert.deepEqual([proof.htm, proof.htu], ["POST", url.href]);
+  if (proof.nonce !== "n1") return Response.json({ error: "use_dpop_nonce" }, { status: 400, headers });
+  if (url.hostname === "auth.example") {
+    const form = new URLSearchParams(await request.text());
+    assert.equal(read(form.get("client_assertion")).aud, "https://auth.example");
+    if (url.pathname === "/par") {
+      net.pushed = form;
+      return Response.json({ request_uri: "urn:1" }, { status: 201, headers });
+    }
+    const refresh = form.get("refresh_token");
+    if (refresh && refresh !== `refresh-${net.tokens}`) {
+      return Response.json({ error: "invalid_grant" }, { status: 400, headers });
+    }
+    net.tokens++;
+    return Response.json(
+      {
+        sub: net.signedIn, token_type: "DPoP", expires_in: 3600,
+        access_token: `access-${net.tokens}`, refresh_token: `refresh-${net.tokens}`,
+      },
+      { headers },
+    );
+  }
+  assert.equal(request.headers.get("authorization"), `DPoP access-${net.tokens}`);
+  if (url.pathname.endsWith("uploadBlob")) {
+    return Response.json({ blob: { $type: "blob", mimeType: request.headers.get("content-type") } }, { headers });
+  }
+  const { repo, collection, rkey, record } = await request.json();
+  const uri = `at://${repo}/${collection}/${rkey}`;
+  if (url.pathname.endsWith("putRecord")) net.records[uri] = record;
+  else delete net.records[uri];
+  net.writes.push(uri);
+  return Response.json({ uri }, { headers });
+}
+
+function html(thread, record, title = "Trip &#38; back") {
+  return `<!doctype html><title>${title}</title>
+    <link rel="site.standard.publication" href="${PHOTOS}">
+    <link rel="site.standard.document" href="${thread}">
+    ${record ? `<meta name="site-comments:record" content="${record}">` : ""}
+    <meta property="og:title" content="${title}">
+    <meta property="og:description" content="2 photos">
+    <meta property="og:image" content="${ALBUM}/aaa/preview.jpg">
+    <p>Hello`;
 }
 
 before(async () => {
@@ -78,6 +147,7 @@ before(async () => {
       COLLECTION,
       OVERRIDES,
       DECISIONS,
+      MODERATION_URL: "https://byk.im/comments/",
       BACKLINKS_URL: "https://index.example",
       NOTIFY_URL: "https://notify.example/x",
     },
@@ -99,16 +169,16 @@ beforeEach(async () => {
       [ALICE]: { handle: "alice.example" },
       [MALLORY]: { handle: "byk.im" }, // claims someone else's name
     },
-    records: {
-      [BLOG]: { url: "https://byk.im", name: "Blog" },
-      [POST_DOC]: { site: BLOG, path: "/posts/hello/", title: "Hello" },
-      // Loose, so without a publication.
-      [ALBUM_DOC]: { site: "https://photos.byk.im", path: "/trip", title: "Trip" },
+    records: {}, writes: [], tokens: 0, signedIn: OWNER,
+    pages: {
+      [PAGE]: html(POST_DOC),
+      [ALBUM]: html(ALBUM_DOC, "always"),
+      [PHOTO]: html(PHOTO_DOC, "commented"),
     },
     dns: { "byk.im": OWNER, "alice.example": ALICE },
   };
   const db = await mf.getD1Database("DB");
-  for (const t of ["comments", "decisions", "rejected", "synced", "documents"]) await db.exec(`DELETE FROM ${t}`);
+  for (const t of ["comments", "decisions", "rejected", "synced", "documents", "oauth"]) await db.exec(`DELETE FROM ${t}`);
 });
 
 let n = 0;
@@ -123,8 +193,8 @@ function decide(action, target, author = OWNER) {
   net.records[uri] = { action, [hide ? "subject" : "target"]: target };
   return uri;
 }
-async function call(path, uri) {
-  const res = await mf.dispatchFetch(`https://comments.byk.im${path}`, uri && { method: "POST", body: JSON.stringify({ uri }) });
+async function call(path, uri, page = PAGE) {
+  const res = await mf.dispatchFetch(`https://comments.byk.im${path}`, uri && { method: "POST", body: JSON.stringify({ uri, page }) });
   return { status: res.status, body: await res.json() };
 }
 const show = async (subject = PAGE, thread = POST_DOC) =>
@@ -201,18 +271,16 @@ test("block beats approval, hide affects one comment, undo restores", async () =
 });
 
 test("bad comments are refused", async () => {
-  const elsewhere = `at://${OWNER}/site.standard.document/elsewhere`;
-  net.records[elsewhere] = { site: "https://byk.im.evil.example", path: "/posts/hello/" };
-  net.records[POST_DOC.replace(OWNER, ALICE)] = net.records[POST_DOC];
+  net.pages["https://byk.im/posts/other/"] = html(`${POST_DOC}2`);
+  // Before anything makes this document known.
+  for (const page of ["https://evil.example/", "https://byk.im.evil.example/", "https://byk.im/nope/", `${PAGE}?utm=1`, undefined, 7]) {
+    assert.equal((await call("/comments", comment(ALICE), page ?? null)).status, 400, String(page));
+  }
   const cases = {
     "no document": { thread: undefined },
     "someone else's document": { thread: POST_DOC.replace(OWNER, ALICE) },
-    "missing document": { thread: `${POST_DOC}2` },
-    "not a document": { thread: BLOG },
-    "document for another site": { thread: elsewhere },
-    "page on another site": { page: "https://evil.example/" },
-    "page outside the document": { page: "https://byk.im/posts/other/" },
-    "page not canonical": { page: `${PAGE}?utm=1` },
+    "another page's document": { thread: `${POST_DOC}2` },
+    "not a document": { thread: PHOTOS },
     empty: { textContent: "   " },
     "too long": { textContent: "x".repeat(3001) },
     "no date": { createdAt: "yesterday-ish" },
@@ -276,16 +344,17 @@ test("comments made elsewhere are found, and junk is only read once", async () =
 });
 
 test("counts cover one album and only what is shown", async () => {
-  const on = (author, page) => call("/comments", comment(author, { thread: ALBUM_DOC, page }));
-  for (const page of [`${ALBUM}/aaa`, `${ALBUM}/aaa`, `${ALBUM}/bbb`, undefined]) {
-    assert.equal((await on(OWNER, page)).body.status, "shown");
-  }
-  assert.equal((await on(OWNER, `${ALBUM}-2/ccc`)).status, 400);
-  await on(ALICE, `${ALBUM}/bbb`); // still pending
+  const other = `${ALBUM}-2/ccc`;
+  net.pages[other] = html(`${PHOTO_DOC}2`);
+  const on = (author, thread, page) => call("/comments", comment(author, { thread }), page);
+  await on(OWNER, PHOTO_DOC, PHOTO);
+  await on(OWNER, PHOTO_DOC, PHOTO);
+  await on(ALICE, PHOTO_DOC, PHOTO); // still pending
+  await on(OWNER, ALBUM_DOC, ALBUM);
+  assert.equal((await on(OWNER, `${PHOTO_DOC}2`, other)).body.status, "shown");
   const { body } = await call(`/counts?under=${encodeURIComponent(`${ALBUM}/`)}`);
-  assert.deepEqual(body, { [`${ALBUM}/aaa`]: 2, [`${ALBUM}/bbb`]: 1 });
+  assert.deepEqual(body, { [PHOTO]: 2 });
   assert.equal((await show(ALBUM, ALBUM_DOC)).comments.length, 1);
-  assert.equal((await show(`${ALBUM}/aaa`, ALBUM_DOC)).comments.length, 2);
   assert.equal((await call("/counts?under=https://evil.example/")).status, 400);
 });
 
@@ -295,19 +364,106 @@ test("comments are kept apart by page and closed to unknown sites", async () => 
   assert.equal((await call("/comments?subject=https://evil.example/")).status, 400);
 });
 
-test("a page opens for comments once its document exists, and survives an outage", async () => {
-  const { [ALBUM_DOC]: album } = net.records;
-  delete net.records[ALBUM_DOC];
-  assert.equal((await show(ALBUM, ALBUM_DOC)).document, null);
-  net.records[ALBUM_DOC] = album;
-  assert.equal((await show(ALBUM, ALBUM_DOC)).document, ALBUM);
-  assert.equal((await show(PAGE, ALBUM_DOC)).document, null);
+test("a page is open when it names its document, and stays open through an outage", async () => {
+  assert.equal((await show(ALBUM, ALBUM_DOC)).open, true);
+  assert.equal((await show(PAGE, ALBUM_DOC)).open, false);
+  assert.equal((await show(PHOTO, PHOTO_DOC.replace(OWNER, ALICE))).open, false);
+  net.down.add("photos.byk.im");
+  assert.equal((await show(ALBUM, ALBUM_DOC)).open, true);
+  assert.equal((await show(PHOTO, PHOTO_DOC)).open, false);
+});
 
+const visit = (path, headers = {}) =>
+  mf.dispatchFetch(`https://comments.byk.im${path}`, { headers, redirect: "manual" });
+async function connect(change = (query) => query) {
+  const start = await visit("/connect");
+  const cookie = start.headers.get("set-cookie").split(";")[0];
+  const query = { state: cookie.split("=")[1], iss: "https://auth.example", code: "c" };
+  return { start, end: await visit(`/oauth/callback?${new URLSearchParams(change(query))}`, { cookie }) };
+}
+
+test("the owner connects once, for documents only", async () => {
+  const { start, end } = await connect();
+  assert.equal(start.headers.get("location"), "https://auth.example/authorize?client_id=https%3A%2F%2Fcomments.byk.im%2Foauth%2Fclient-metadata.json&request_uri=urn%3A1");
+  assert.equal(net.pushed.get("scope"), "atproto repo:site.standard.document blob:image/*");
+  assert.equal(end.headers.get("location"), "https://byk.im/comments/");
+  assert.equal((await call("/queue")).body.connected, true);
+  const metadata = await (await visit("/oauth/client-metadata.json")).json();
+  assert.deepEqual(Object.keys(metadata.jwks.keys[0]).sort(), ["alg", "crv", "kid", "kty", "use", "x", "y"]);
+});
+
+test("nobody else can connect", async () => {
+  net.signedIn = MALLORY;
+  assert.equal((await connect()).end.status, 403);
+  net.signedIn = OWNER;
+  assert.equal((await connect((q) => ({ ...q, iss: "https://evil.example" }))).end.status, 400);
+  assert.equal((await connect((q) => ({ ...q, state: "guess" }))).end.status, 400);
+  const start = await visit("/connect");
+  const state = start.headers.get("set-cookie").split(";")[0].split("=")[1];
+  assert.equal((await visit(`/oauth/callback?state=${state}&iss=https://auth.example&code=c`)).status, 400);
+  assert.equal((await call("/queue")).body.connected, false);
+});
+
+test("an album is recorded when seen, a photo when it has a comment to show", async () => {
+  await connect();
+  await show(ALBUM, ALBUM_DOC);
+  await until(() => net.records[ALBUM_DOC]);
+  const { publishedAt, ...album } = net.records[ALBUM_DOC];
+  assert.ok(Date.parse(publishedAt));
+  assert.deepEqual(album, {
+    $type: "site.standard.document", site: PHOTOS, path: "/trip", title: "Trip & back",
+    description: "2 photos", coverImage: { $type: "blob", mimeType: "image/jpeg" },
+  });
+
+  await show(PHOTO, PHOTO_DOC);
+  await call("/comments", comment(ALICE, { thread: PHOTO_DOC }), PHOTO);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(net.records[PHOTO_DOC], undefined);
+  await call("/decisions", decide("trust", ALICE));
+  await until(() => net.records[PHOTO_DOC]);
+  await show();
+  assert.equal(net.records[POST_DOC], undefined);
+});
+
+test("documents follow their pages, and only ours are ever deleted", async () => {
+  await connect();
+  await show(ALBUM, ALBUM_DOC);
+  await until(() => net.records[ALBUM_DOC]);
+  const { publishedAt } = net.records[ALBUM_DOC];
   const db = await mf.getD1Database("DB");
-  await db.exec("UPDATE documents SET checked_at = 1");
-  net.down.add("pds.example");
-  assert.equal((await show(ALBUM, ALBUM_DOC)).document, ALBUM);
-  assert.equal((await show()).document, null);
+  await until(() => db.prepare("SELECT 1 FROM documents WHERE recorded = 1").first());
+  const later = async () => {
+    // Also long enough for the access token to have run out.
+    await db.exec("UPDATE documents SET checked_at = 1");
+    await db.exec("UPDATE oauth SET value = json_set(value, '$.expiresAt', 1) WHERE key = 'session'");
+    await cron();
+  };
+  net.pages[ALBUM] = html(ALBUM_DOC, "always", "Longer trip");
+  await later();
+  await until(() => net.records[ALBUM_DOC].title === "Longer trip");
+  assert.equal(net.records[ALBUM_DOC].publishedAt, publishedAt);
+  assert.equal(net.tokens, 2);
+
+  delete net.pages[ALBUM];
+  await later();
+  await until(() => !net.records[ALBUM_DOC]);
+
+  await show();
+  net.records[POST_DOC] = { title: "Written by the blog" };
+  delete net.pages[PAGE];
+  await later();
+  await until(async () => !(await db.prepare("SELECT 1 FROM documents").first()));
+  assert.ok(net.records[POST_DOC]);
+});
+
+test("an ended session asks the owner to connect again", async () => {
+  await connect();
+  net.tokens = 9;
+  const db = await mf.getD1Database("DB");
+  await db.exec("UPDATE oauth SET value = json_set(value, '$.expiresAt', 1) WHERE key = 'session'");
+  await show(ALBUM, ALBUM_DOC);
+  await until(async () => !(await call("/queue")).body.connected);
+  assert.equal(net.writes.length, 0);
 });
 
 test("replies name the comment they answer", async () => {

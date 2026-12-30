@@ -11,10 +11,24 @@ a record in the commenter's own atproto (Bluesky) account, attached to the page'
 - Hiding a comment is a `garden.msg.override`.
 - Approving or blocking a person is our own `im.byk.commentDecision` (see `lexicons/`), because
   garden.msg has nothing for that yet.
-- Comments on a photo belong to the album's document and carry one extra field, `page`, with the
-  photo's address. Other apps ignore it and show them as comments on the album.
 - The record names are shared, so any site you sign in to for comments could post one as you
   elsewhere. That is the price of comments that other apps can show.
+
+## Pages and their documents
+
+A page says which document is its own with `<link rel="site.standard.document">`, and that is all it
+needs to be open for comments. The document can come later, because its address is known before.
+
+The blog's deploy writes the documents for posts. Albums and photos change without a deploy, so
+their share pages ask this Worker to do it, with a `<meta name="site-comments:record">` tag. It
+writes an album's document the first time somebody opens the album, and a photo's once the photo
+has a comment to show. It looks at each page again about once a day, follows changes, and deletes
+what it wrote if the page is gone.
+
+For that, the owner connects their account once, at <https://byk.im/comments/>. The permission
+covers standard.site documents and images only. It is kept in the `oauth` table, and can be
+withdrawn in the account's settings. Until then everything else works, and the documents follow
+later.
 
 ## Moderate
 
@@ -54,8 +68,6 @@ https address that accepts a plain-text POST, such as an ntfy topic.
   and adding it again.
 - `COLLECTION`, `OVERRIDES` and `DECISIONS` in `wrangler.jsonc` must match the scope in
   `src/pages/comments/client-metadata.json.ts` at the top of the repository.
-- A page without a standard.site document in the owner's account can't be commented on. A document
-  that moves is noticed within a day.
 - Comments made with other apps are found through
   [Constellation](https://constellation.microcosm.blue), which can also be self-hosted. Set
   `BACKLINKS_URL` to `""` to do without.
