@@ -33,6 +33,7 @@ interface Env {
 
 interface Comment {
   uri: string;
+  cid: string;
   did: string;
   handle: string | null;
   subject: string;
@@ -43,7 +44,9 @@ interface Comment {
 
 type Status = "shown" | "pending" | "hidden";
 
-const MAX_TEXT = 3000;
+const MAX_TEXT = 1000;
+const MAX_TEXT_BYTES = 4096;
+const MAX_SUBJECT = 512;
 const MAX_PENDING_PER_PERSON = 5;
 const SYNC_INTERVAL = 10 * 60_000;
 // Checking one comment takes up to four requests; the free plan allows 50.
@@ -81,11 +84,16 @@ const STATUS = `CASE
   WHEN EXISTS (SELECT 1 FROM decisions WHERE action = 'trust' AND target = c.did)
     THEN 'shown'
   ELSE 'pending' END`;
-const FIELDS = "c.uri, c.did, c.handle, c.subject, c.parent, c.text, c.created_at";
+const FIELDS = "c.uri, c.cid, c.did, c.handle, c.subject, c.parent, c.text, c.created_at";
+
+/** Counted the way a reader would, so that an emoji is one character. */
+const tooLong = (text: string) =>
+  new TextEncoder().encode(text).length > MAX_TEXT_BYTES ||
+  [...new Intl.Segmenter().segment(text)].length > MAX_TEXT;
 
 /** The URL if it is on one of our sites and in canonical form, otherwise null. */
 function ownPage(env: Env, value: unknown): string | null {
-  if (typeof value !== "string" || value.length > 1000) return null;
+  if (typeof value !== "string" || value.length > MAX_SUBJECT) return null;
   if (!URL.canParse(value)) return null;
   const url = new URL(value);
   const sites = env.SITES.split(",").map((site) => site.trim());
@@ -118,11 +126,12 @@ async function ingest(env: Env, at: AtUri): Promise<Status | "gone"> {
   if (at.collection !== env.COLLECTION) throw new Refused("Not a comment on this site.");
 
   let handle: string | null;
+  let cid: string;
   let record: Record<string, unknown>;
   try {
     const identity = await resolveIdentity(at.did);
     handle = identity.handle;
-    record = await getRecord(identity.pds, at);
+    ({ cid, value: record } = await getRecord(identity.pds, at));
   } catch (error) {
     if (!(error instanceof Gone)) throw error;
     await env.DB.prepare("DELETE FROM comments WHERE uri = ?").bind(at.uri).run();
@@ -132,10 +141,10 @@ async function ingest(env: Env, at: AtUri): Promise<Status | "gone"> {
   const subject = ownPage(env, record.subject);
   const text = typeof record.text === "string" ? record.text.trim() : "";
   const created = Date.parse(String(record.createdAt));
-  const parent = parseAtUri(record.parent);
+  const parent = parseAtUri((record.parent as { uri?: unknown } | undefined)?.uri);
   const problem = !subject
     ? "This comment is for a page on another site."
-    : !text || text.length > MAX_TEXT
+    : !text || tooLong(text)
       ? `Comments must be between 1 and ${MAX_TEXT} characters.`
       : Number.isNaN(created)
         ? "This comment has no valid date."
@@ -161,10 +170,10 @@ async function ingest(env: Env, at: AtUri): Promise<Status | "gone"> {
   }
 
   await env.DB.prepare(
-    `INSERT INTO comments (uri, did, handle, subject, parent, text, created_at, checked_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    `INSERT INTO comments (uri, did, handle, subject, parent, text, created_at, checked_at, cid)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
      ON CONFLICT (uri) DO UPDATE SET
-       handle = ?3, subject = ?4, parent = ?5, text = ?6, checked_at = ?8`,
+       handle = ?3, subject = ?4, parent = ?5, text = ?6, checked_at = ?8, cid = ?9`,
   )
     .bind(
       at.uri,
@@ -176,6 +185,7 @@ async function ingest(env: Env, at: AtUri): Promise<Status | "gone"> {
       // Authors choose their own dates, so at least keep them out of the future.
       new Date(Math.min(created, Date.now())).toISOString(),
       Date.now(),
+      cid,
     )
     .run();
 
@@ -266,7 +276,7 @@ async function ingestDecision(env: Env, at: AtUri) {
   }
   const { pds } = await resolveIdentity(at.did);
   try {
-    const decision = parseDecision(env, await getRecord(pds, at));
+    const decision = parseDecision(env, (await getRecord(pds, at)).value);
     if (!decision) throw new Refused("Not a valid decision.");
     await saveDecision(env, at.uri, decision).run();
   } catch (error) {

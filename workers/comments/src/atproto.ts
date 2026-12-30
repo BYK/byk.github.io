@@ -127,7 +127,10 @@ const GONE = new Set([
   "RepoTakendown",
 ]);
 
-export async function getRecord(pds: string, at: AtUri): Promise<Record<string, unknown>> {
+export async function getRecord(
+  pds: string,
+  at: AtUri,
+): Promise<{ cid: string; value: Record<string, unknown> }> {
   const query = new URLSearchParams({ repo: at.did, collection: at.collection, rkey: at.rkey });
   const res = await get(`${pds}/xrpc/com.atproto.repo.getRecord?${query}`);
   let body: any;
@@ -140,7 +143,7 @@ export async function getRecord(pds: string, at: AtUri): Promise<Record<string, 
     if (GONE.has(body?.error)) throw new Gone(at.uri);
     throw new Error(`${pds}: ${body?.error ?? `HTTP ${res.status}`}`);
   }
-  return body.value ?? {};
+  return { cid: String(body.cid ?? ""), value: body.value ?? {} };
 }
 
 export async function listRecords(

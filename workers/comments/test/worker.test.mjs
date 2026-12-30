@@ -1,6 +1,6 @@
 /** Runs the real Worker in workerd against a pretend network. */
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { after, before, beforeEach, test } from "node:test";
 import { build } from "esbuild";
 import { Miniflare, Response } from "miniflare";
@@ -47,7 +47,7 @@ async function network(request) {
     }
     const value = net.records[`at://${q.get("repo")}/${q.get("collection")}/${q.get("rkey")}`];
     return value
-      ? Response.json({ value })
+      ? Response.json({ cid: `cid-of-${q.get("rkey")}`, value })
       : Response.json({ error: "RecordNotFound" }, { status: 400 });
   }
   if (url.hostname === "index.example") return Response.json({ records: net.backlinks });
@@ -82,8 +82,10 @@ before(async () => {
     outboundService: network,
   });
   const db = await mf.getD1Database("DB");
-  const sql = (await readFile("migrations/0001_init.sql", "utf8")).replace(/--.*$/gm, "");
-  for (const statement of sql.split(";")) if (statement.trim()) await db.prepare(statement).run();
+  for (const file of (await readdir("migrations")).sort()) {
+    const sql = (await readFile(`migrations/${file}`, "utf8")).replace(/--.*$/gm, "");
+    for (const statement of sql.split(";")) if (statement.trim()) await db.prepare(statement).run();
+  }
 });
 after(() => mf.dispose());
 
@@ -195,7 +197,8 @@ test("bad comments are refused", async () => {
     "missing page": { subject: "https://byk.im/nope/" },
     "not canonical": { subject: `${PAGE}?utm=1` },
     empty: { text: "   " },
-    "too long": { text: "x".repeat(3001) },
+    "too long": { text: "x".repeat(1001) },
+    "too many bytes": { text: "👩‍🚀".repeat(400) },
     "no date": { createdAt: "yesterday-ish" },
     "text is not text": { text: { a: 1 } },
   };
@@ -269,4 +272,13 @@ test("comments are kept apart by page and closed to unknown sites", async () => 
   await call("/comments", comment(OWNER));
   assert.equal((await show("https://photos.byk.im/p/1/")).comments.length, 0);
   assert.equal((await call("/comments?subject=https://evil.example/")).status, 400);
+});
+
+test("a reply names the version of the comment it answers", async () => {
+  const first = comment(OWNER, { text: "👩‍🚀".repeat(300) });
+  await call("/comments", first);
+  const [shown] = (await show()).comments;
+  assert.equal(shown.cid, `cid-of-${first.split("/").pop()}`);
+  await call("/comments", comment(OWNER, { parent: { uri: first, cid: shown.cid } }));
+  assert.equal((await show()).comments.find((c) => c.uri !== first).parent, first);
 });

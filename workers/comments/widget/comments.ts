@@ -8,6 +8,7 @@ import css from "./style";
 
 interface Comment {
   uri: string;
+  cid: string;
   did: string;
   handle: string | null;
   subject: string;
@@ -30,7 +31,7 @@ interface Decision {
 
 const API = new URL(import.meta.url).origin;
 const SIGNED_IN_KEY = "site-comments:did";
-const MAX_TEXT = 3000;
+const MAX_TEXT = 1000;
 
 type Child = Node | string | false | null | undefined;
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -295,7 +296,7 @@ class SiteComments extends Base {
       uri = await this.account!.create(this.settings!.collection, {
         subject,
         text,
-        ...(replyTo && { parent: replyTo.uri }),
+        ...(replyTo && { parent: { uri: replyTo.uri, cid: replyTo.cid } }),
       });
     } catch (error) {
       if (here()) this.draft = draft;

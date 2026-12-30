@@ -42,6 +42,9 @@ https address that accepts a plain-text POST, such as an ntfy topic.
   and adding it again.
 - `COLLECTION` and `DECISIONS` in `wrangler.jsonc` must match the scope in
   `src/pages/comments/client-metadata.json.ts` at the top of the repository.
+- A comment has the same fields as in
+  [CathalByrneGit/atproto-comments](https://github.com/CathalByrneGit/atproto-comments), under a
+  different record name, so that either project's code can read the other's comments.
 - Another site using this should pick record names under its own domain. Signing in lets a site
   write that type of record to your account, so with one shared name, any site could comment as
   you on all the others.
