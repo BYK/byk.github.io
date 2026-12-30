@@ -1,10 +1,9 @@
 /**
  * Comments in the gallery: on an album, under its photos, and on each photo, in a panel in the
  * viewer. A page is known to the comments Worker by its share link on photos.byk.im, which stays
- * the same however /photos works. Both kinds of comment belong to the album's standard.site
- * record; those on a photo also say which one. Nothing appears unless that Worker's script has loaded.
+ * the same however /photos works, and by the standard.site record its comments belong to. Nothing appears unless that Worker's script has loaded.
  */
-import { albumUri } from "../lib/atproto-records.mjs";
+import { photosUri } from "../lib/atproto-records.mjs";
 
 const OPEN_KEY = "photos:comments";
 
@@ -29,8 +28,12 @@ export function setUpComments(
   const panel = dialog.querySelector<HTMLElement>("[data-comments]")!;
   const section = root.querySelector<HTMLElement>("[data-album-comments]")!;
   const jump = root.querySelector<HTMLButtonElement>("[data-show-comments]")!;
-  const thread = albumUri(album.split("/").pop()!);
-  for (const element of root.querySelectorAll("site-comments")) element.setAttribute("thread", thread);
+  const slug = album.split("/").pop()!;
+  const point = (parent: HTMLElement, photo?: string) => {
+    const comments = parent.querySelector("site-comments")!;
+    comments.setAttribute("thread", photosUri(slug, photo));
+    comments.setAttribute("subject", photo ? `${album}/${photo}` : album);
+  };
   let counts: Record<string, number> = {};
   let photo = "";
   let ready = false;
@@ -40,14 +43,14 @@ export function setUpComments(
   function update() {
     if (!ready) return;
     toggle.hidden = false;
-    const count = counts[photo] ?? 0;
+    const count = counts[`${album}/${photo}`] ?? 0;
     badge.textContent = count ? String(count) : "";
     toggle.setAttribute("aria-label", count ? `Comments (${count})` : "Comments");
     toggle.setAttribute("aria-expanded", String(open));
     panel.hidden = !open;
     dialog.classList.toggle("with-comments", open);
     // Only asks for comments that somebody is going to see.
-    if (open && photo) panel.querySelector("site-comments")!.setAttribute("subject", photo);
+    if (open && photo) point(panel, photo);
   }
 
   function setOpen(value: boolean) {
@@ -83,7 +86,7 @@ export function setUpComments(
     section.hidden = jump.hidden = false;
     // Coming back from signing in. Add every photo first, or they would push the comments away.
     if (location.hash === "#comments") showWholeAlbum();
-    section.querySelector("site-comments")!.setAttribute("subject", album);
+    point(section);
     const response = await fetch(
       `${root.dataset.commentsOrigin}/counts?${new URLSearchParams({ under: `${album}/` })}`,
     );
@@ -94,7 +97,7 @@ export function setUpComments(
 
   return {
     show(id) {
-      photo = `${album}/${id}`;
+      photo = id;
       update();
     },
   };

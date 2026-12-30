@@ -145,7 +145,7 @@ export function buildPublicationRecord(): PublicationRecord {
   };
 }
 
-/** Its documents, the albums, are listed by photos.byk.im and added by the publish script. */
+/** Its documents are written by the comments Worker, because albums are added without a deploy. */
 export function buildPhotosPublicationRecord(): PublicationRecord {
   return {
     ...buildPublicationRecord(),

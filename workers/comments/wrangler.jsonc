@@ -28,6 +28,8 @@
     "COLLECTION": "garden.msg.post",
     "OVERRIDES": "garden.msg.override",
     "DECISIONS": "im.byk.commentDecision",
+    // Where the site owner moderates, and returns to after connecting their account.
+    "MODERATION_URL": "https://byk.im/comments/",
     // Finds comments made without telling this Worker. Set to "" to turn off,
     // or point it at your own Constellation instance.
     "BACKLINKS_URL": "https://constellation.microcosm.blue",

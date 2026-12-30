@@ -38,24 +38,12 @@ export const PHOTOS_PUBLICATION_NAME = "Stare at BYK's";
 export const PHOTOS_PUBLICATION_RKEY = recordKey("photos");
 export const PHOTOS_PUBLICATION_URI = `at://${PUBLICATION_DID}/site.standard.publication/${PHOTOS_PUBLICATION_RKEY}`;
 
-/** @param {string} slug */
-export const albumRkey = (slug) => recordKey(`photos/${slug}`);
-
-/** @param {string} slug */
-export const albumUri = (slug) => `at://${PUBLICATION_DID}/site.standard.document/${albumRkey(slug)}`;
-
 /**
- * The standard.site document for one album in photos.byk.im/albums.json.
+ * The standard.site document for an album, or for one photo in it. The comments Worker writes
+ * these when they are needed, but their addresses never change, so comments can come first.
  *
- * @param {{ slug: string, title: string, count: number }} album
- * @param {string} publishedAt ISO 8601 timestamp
+ * @param {string} slug
+ * @param {string} [photo]
  */
-export const albumRecord = ({ slug, title, count }, publishedAt) => ({
-  $type: "site.standard.document",
-  site: PHOTOS_PUBLICATION_URI,
-  path: `/${slug}`,
-  title,
-  description: count === 1 ? "1 photo" : `${count} photos`,
-  publishedAt,
-  tags: ["photos"],
-});
+export const photosUri = (slug, photo) =>
+  `at://${PUBLICATION_DID}/site.standard.document/${recordKey(["photos", slug, photo].filter(Boolean).join("/"))}`;

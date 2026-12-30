@@ -3,9 +3,9 @@
  *
  * A comment is a record in the commenter's own atproto account. This Worker
  * only keeps a cache of the ones attached to your pages, and decides which to
- * show. A page is a standard.site document in the site owner's account. It holds no passwords and trusts no caller: a request can only say
- * "look at this record", and the Worker reads the record from its owner's
- * server. Approvals work the same way. They are records in the site owner's
+ * show. See pages.ts for what a page is. It trusts no caller: a request can
+ * only say "look at this record", and the Worker reads the record from its
+ * owner's server. Approvals work the same way. They are records in the site owner's
  * account, which nobody else can write to.
  */
 import {
@@ -20,19 +20,9 @@ import {
   type AtUri,
 } from "./atproto";
 import { POST, findPosts, type Post } from "./bluesky";
-
-interface Env {
-  DB: D1Database;
-  LIMITER?: RateLimit;
-  OWNER_DID: string;
-  SITES: string;
-  COLLECTION: string;
-  OVERRIDES: string;
-  DECISIONS: string;
-  BACKLINKS_URL?: string;
-  BLUESKY_URL?: string;
-  NOTIFY_URL?: string;
-}
+import { Refused, STATUS, ownPage, type Env } from "./common";
+import { clientMetadata, finishConnecting, isConnected, keepAlive, startConnecting } from "./connect";
+import { recheckPages, recordPages, threadPage } from "./pages";
 
 interface Comment {
   uri: string;
@@ -49,23 +39,10 @@ type Status = "shown" | "pending" | "hidden";
 const MAX_TEXT = 3000;
 const MAX_PENDING_PER_PERSON = 5;
 const SYNC_INTERVAL = 10 * 60_000;
-const DOCUMENT_INTERVAL = 24 * 60 * 60_000;
-const DOCUMENT = "site.standard.document";
-const PUBLICATION = "site.standard.publication";
 // Checking one comment takes up to four requests; the free plan allows 50.
 const SYNC_BATCH = 5;
-const RECHECK_BATCH = 8;
+const RECHECK_BATCH = 5;
 const SHARED_INTERVAL = 15 * 60_000;
-
-/** A problem worth telling the caller about. */
-class Refused extends Error {
-  constructor(
-    message: string,
-    readonly status = 400,
-  ) {
-    super(message);
-  }
-}
 
 const CORS = {
   "access-control-allow-origin": "*",
@@ -77,72 +54,10 @@ const CORS = {
 const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: { ...CORS, "cache-control": "no-store" } });
 
-// ?1 is always the owner. Block beats trust, and the owner needs no approval.
-const STATUS = `CASE
-  WHEN c.did = ?1 THEN CASE
-    WHEN EXISTS (SELECT 1 FROM decisions WHERE action = 'hide' AND target = c.uri)
-    THEN 'hidden' ELSE 'shown' END
-  WHEN EXISTS (SELECT 1 FROM decisions
-    WHERE (action = 'hide' AND target = c.uri) OR (action = 'block' AND target = c.did))
-    THEN 'hidden'
-  WHEN EXISTS (SELECT 1 FROM decisions WHERE action = 'trust' AND target = c.did)
-    THEN 'shown'
-  ELSE 'pending' END`;
 // Comments and Bluesky posts side by side. Both have the columns that STATUS and FIELDS use.
 const EVERYTHING = `(SELECT uri, did, handle, subject, parent, text, created_at FROM comments
   UNION ALL SELECT uri, did, handle, subject, parent, text, created_at FROM posts)`;
 const FIELDS = "c.uri, c.did, c.handle, c.subject, c.parent, c.text, c.created_at";
-
-/** The URL if it is on one of our sites and in canonical form, otherwise null. */
-function ownPage(env: Env, value: unknown): string | null {
-  if (typeof value !== "string" || value.length > 1000) return null;
-  if (!URL.canParse(value)) return null;
-  const url = new URL(value);
-  const sites = env.SITES.split(",").map((site) => site.trim());
-  return sites.includes(url.origin) && url.origin + url.pathname === value ? value : null;
-}
-
-/** Where one of the owner's documents is on the web, or null if it is not one we show. */
-async function documentUrl(env: Env, value: unknown): Promise<string | null> {
-  const at = parseAtUri(value);
-  if (!at || at.did !== env.OWNER_DID || at.collection !== DOCUMENT) return null;
-  const known = await env.DB.prepare("SELECT url, checked_at FROM documents WHERE uri = ?")
-    .bind(at.uri)
-    .first<{ url: string; checked_at: number }>();
-  if (known && Date.now() - known.checked_at < DOCUMENT_INTERVAL) return known.url;
-
-  let url: string | null = null;
-  try {
-    const { pds } = await resolveIdentity(at.did);
-    const { site, path } = await getRecord(pds, at);
-    // A document names its publication, or gives the address of its site directly.
-    const publication = parseAtUri(site);
-    const base =
-      publication?.did === env.OWNER_DID && publication.collection === PUBLICATION
-        ? (await getRecord(pds, publication)).url
-        : site;
-    url = ownPage(env, `${String(base).replace(/\/$/, "")}${path ?? "/"}`);
-  } catch (error) {
-    if (!(error instanceof Gone)) {
-      if (!known) throw error;
-      console.warn("document", at.uri, error);
-      return known.url;
-    }
-  }
-  await (url
-    ? env.DB.prepare("INSERT OR REPLACE INTO documents (uri, url, checked_at) VALUES (?, ?, ?)").bind(
-        at.uri,
-        url,
-        Date.now(),
-      )
-    : env.DB.prepare("DELETE FROM documents WHERE uri = ?").bind(at.uri)
-  ).run();
-  return url;
-}
-
-/** A page is its document's address, or one below it, such as a photo in an album. */
-const covers = (document: string, page: string) =>
-  page === document || page.startsWith(document.endsWith("/") ? document : `${document}/`);
 
 async function statusOf(env: Env, uri: string): Promise<Status | null> {
   return env.DB.prepare(`SELECT ${STATUS} AS status FROM comments c WHERE c.uri = ?2`)
@@ -150,8 +65,11 @@ async function statusOf(env: Env, uri: string): Promise<Status | null> {
     .first<Status>("status");
 }
 
-/** Read a comment from its author's account and bring the cache in line with it. */
-async function ingest(env: Env, at: AtUri): Promise<Status | "gone"> {
+/**
+ * Read a comment from its author's account and bring the cache in line with it. `page` is where
+ * the caller says it belongs, for pages we have not seen before.
+ */
+async function ingest(env: Env, at: AtUri, page?: unknown): Promise<Status | "gone"> {
   if (at.collection !== env.COLLECTION) throw new Refused("Not a comment on this site.");
 
   let handle: string | null;
@@ -166,13 +84,11 @@ async function ingest(env: Env, at: AtUri): Promise<Status | "gone"> {
     return "gone";
   }
 
-  const document = await documentUrl(env, record.thread);
-  // Our own addition to the record. Other apps see a comment on the document as a whole.
-  const subject = record.page === undefined ? document : ownPage(env, record.page);
+  const subject = await threadPage(env, record.thread, page);
   const text = typeof record.textContent === "string" ? record.textContent.trim() : "";
   const created = Date.parse(String(record.createdAt));
   const parent = parseAtUri(record.replyTo);
-  const problem = !document || !subject || !covers(document, subject)
+  const problem = !subject
     ? "This comment is not for a page on this site."
     : !text || text.length > MAX_TEXT
       ? `Comments must be between 1 and ${MAX_TEXT} characters.`
@@ -235,7 +151,7 @@ async function notify(env: Env, who: string, subject: string, text: string) {
 }
 
 /** Pick up comments that were made without telling us, from another app say. */
-async function syncPage(env: Env, thread: string) {
+async function syncPage(env: Env, thread: string, subject: string) {
   if (!env.BACKLINKS_URL) return;
   const last = await env.DB.prepare("SELECT at FROM synced WHERE subject = ?")
     .bind(thread)
@@ -268,7 +184,7 @@ async function syncPage(env: Env, thread: string) {
     .all<{ uri: string }>();
   for (const { uri } of results) {
     try {
-      await ingest(env, parseAtUri(uri)!);
+      await ingest(env, parseAtUri(uri)!, subject);
     } catch (error) {
       if (!(error instanceof Refused) || error.status !== 400) {
         console.warn("sync", uri, error);
@@ -387,13 +303,13 @@ async function reconcileDecisions(env: Env) {
 /** Notice edits, deletions, closed accounts and changed handles. */
 async function recheckOldest(env: Env) {
   const { results } = await env.DB.prepare(
-    "SELECT uri FROM comments ORDER BY checked_at LIMIT ?",
+    "SELECT uri, subject FROM comments ORDER BY checked_at LIMIT ?",
   )
     .bind(RECHECK_BATCH)
-    .all<{ uri: string }>();
-  for (const { uri } of results) {
+    .all<{ uri: string; subject: string }>();
+  for (const { uri, subject } of results) {
     try {
-      await ingest(env, parseAtUri(uri)!);
+      await ingest(env, parseAtUri(uri)!, subject);
     } catch (error) {
       if (error instanceof Refused) continue;
       console.warn("recheck", uri, error);
@@ -405,11 +321,11 @@ async function recheckOldest(env: Env) {
   }
 }
 
-async function readUri(request: Request): Promise<AtUri> {
-  const body = (await request.json().catch(() => null)) as { uri?: unknown } | null;
+async function readBody(request: Request): Promise<{ at: AtUri; page?: unknown }> {
+  const body = (await request.json().catch(() => null)) as { uri?: unknown; page?: unknown } | null;
   const at = parseAtUri(body?.uri);
   if (!at) throw new Refused("Expected a record address.");
-  return at;
+  return { at, page: body?.page };
 }
 
 async function handle(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -430,13 +346,12 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       const subject = ownPage(env, url.searchParams.get("subject"));
       if (!subject) throw new Refused("Comments are not enabled for that address.");
       const thread = url.searchParams.get("thread");
-      // A new album has no document until the site is next published. Nor should an unreachable
-      // server stop people reading the comments that are already here.
-      const found = await documentUrl(env, thread).catch((error) => {
-        console.warn("document", thread, error);
+      // An unreachable site should not stop people reading the comments that are already here.
+      const page = await threadPage(env, thread, subject).catch((error) => {
+        console.warn("page", subject, error);
         return null;
       });
-      const document = found && covers(found, subject) ? found : null;
+      const open = page === subject;
       const { results } = await env.DB.prepare(
         `SELECT ${FIELDS}, ${STATUS} AS status FROM comments c
          WHERE c.subject = ?2 ORDER BY c.created_at`,
@@ -455,14 +370,16 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       const counted = posts.filter((p) => p.linked && p.status !== "hidden");
       ctx.waitUntil(
         (async () => {
-          if (!document || !(await allowed())) return;
-          await syncPage(env, thread!).catch((error) => console.warn("sync", subject, error));
+          if (!open || !(await allowed())) return;
+          // One or the other, to stay within the request limit. The next visit does the rest.
+          if (await recordPages(env)) return;
+          await syncPage(env, thread!, subject).catch((error) => console.warn("sync", subject, error));
           await syncPosts(env, subject);
         })().catch((error) => console.warn("bluesky", subject, error)),
       );
       return json({
         ...settings,
-        document,
+        open,
         comments: results
           .filter((c) => c.status === "shown")
           .map(({ status, ...comment }) => comment),
@@ -494,7 +411,10 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     // Post, edit and delete all look the same from here: "this record changed".
     case "POST /comments": {
       if (!(await allowed())) throw new Refused("Too many requests, try again shortly.", 429);
-      return json({ status: await ingest(env, await readUri(request)) });
+      const { at, page } = await readBody(request);
+      const status = await ingest(env, at, page);
+      if (status === "shown") ctx.waitUntil(recordPages(env));
+      return json({ status });
     }
 
     // Everything in here is already public in the accounts it came from.
@@ -510,14 +430,31 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
          FROM decisions d LEFT JOIN ${EVERYTHING} c ON c.uri = d.target OR c.did = d.target
          GROUP BY d.uri ORDER BY d.uri DESC LIMIT 200`,
       ).all();
-      return json({ ...settings, pending: pending.results, decisions: decisions.results });
+      return json({
+        ...settings,
+        connected: await isConnected(env),
+        pending: pending.results,
+        decisions: decisions.results,
+      });
     }
 
     case "POST /decisions": {
       if (!(await allowed())) throw new Refused("Too many requests, try again shortly.", 429);
-      await ingestDecision(env, await readUri(request));
+      await ingestDecision(env, (await readBody(request)).at);
+      ctx.waitUntil(recordPages(env));
       return json({ ok: true });
     }
+
+    // Permission to write documents for the pages that ask for one. See connect.ts.
+    case "GET /oauth/client-metadata.json":
+      return json(await clientMetadata(env, url.origin));
+    case "GET /connect":
+      if (!(await allowed())) throw new Refused("Too many requests, try again shortly.", 429);
+      return startConnecting(env, url.origin);
+    case "GET /oauth/callback":
+      await finishConnecting(env, request);
+      ctx.waitUntil(recordPages(env));
+      return Response.redirect(env.MODERATION_URL, 303);
 
     // Lets the widget sign people in without sending their handle to Bluesky.
     case "GET /xrpc/com.atproto.identity.resolveHandle": {
@@ -547,6 +484,8 @@ export default {
       (async () => {
         await reconcileDecisions(env).catch((error) => console.warn("decisions", error));
         await recheckOldest(env);
+        await keepAlive(env).catch((error) => console.warn("session", error));
+        if (!(await recordPages(env))) await recheckPages(env);
       })(),
     );
   },
