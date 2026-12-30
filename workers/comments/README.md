@@ -41,7 +41,7 @@ https address that accepts a plain-text POST, such as an ntfy topic.
   album's KV entry therefore leaves its comments behind. So may removing a photo from the album
   and adding it again.
 - `COLLECTION` and `DECISIONS` in `wrangler.jsonc` must match the scope in
-  `public/comments/client-metadata.json` at the top of the repository.
+  `src/pages/comments/client-metadata.json.ts` at the top of the repository.
 - Another site using this should pick record names under its own domain. Signing in lets a site
   write that type of record to your account, so with one shared name, any site could comment as
   you on all the others.
