@@ -1,8 +1,20 @@
 # comments.byk.im
 
 The Cloudflare Worker behind the comments on blog posts, photo albums and photos. Each comment is
-a record in the commenter's own atproto (Bluesky) account. The Worker keeps a cache of the ones
-that point at this site, decides which to show, and serves the widget (`widget/`) to every page.
+a record in the commenter's own atproto (Bluesky) account, attached to the page's
+[standard.site](https://standard.site) document. The Worker keeps a cache of the ones for this site, decides which to show, and serves the widget (`widget/`) to every page.
+
+## Record types
+
+- A comment is a `garden.msg.post` from [thread-lexicon](https://github.com/erlend-sh/thread-lexicon),
+  whose `thread` is the document. The lexicon is a draft, so its fields may still change.
+- Hiding a comment is a `garden.msg.override`.
+- Approving or blocking a person is our own `im.byk.commentDecision` (see `lexicons/`), because
+  garden.msg has nothing for that yet.
+- Comments on a photo belong to the album's document and carry one extra field, `page`, with the
+  photo's address. Other apps ignore it and show them as comments on the album.
+- The record names are shared, so any site you sign in to for comments could post one as you
+  elsewhere. That is the price of comments that other apps can show.
 
 ## Moderate
 
@@ -40,19 +52,15 @@ https address that accepts a plain-text POST, such as an ntfy topic.
 - Photos and albums are known by their share links, `photos.byk.im/<album>/<photo>`. Renaming an
   album's KV entry therefore leaves its comments behind. So may removing a photo from the album
   and adding it again.
-- `COLLECTION` and `DECISIONS` in `wrangler.jsonc` must match the scope in
+- `COLLECTION`, `OVERRIDES` and `DECISIONS` in `wrangler.jsonc` must match the scope in
   `src/pages/comments/client-metadata.json.ts` at the top of the repository.
 - Bluesky posts that link to a page appear below its comments, with their replies. They wait for
   approval like comments do, but likes and reposts on the linking posts count straight away. A page
   is checked when somebody visits, at most every 15 minutes. Posts Bluesky has moderated, and
   people who ask not to be shown to signed-out readers, are left out. Set `BLUESKY_URL` to `""` to
   turn this off.
-- A comment has the same fields as in
-  [CathalByrneGit/atproto-comments](https://github.com/CathalByrneGit/atproto-comments), under a
-  different record name, so that either project's code can read the other's comments.
-- Another site using this should pick record names under its own domain. Signing in lets a site
-  write that type of record to your account, so with one shared name, any site could comment as
-  you on all the others.
+- A page without a standard.site document in the owner's account can't be commented on. A document
+  that moves is noticed within a day.
 - Comments made with other apps are found through
   [Constellation](https://constellation.microcosm.blue), which can also be self-hosted. Set
   `BACKLINKS_URL` to `""` to do without.

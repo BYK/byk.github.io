@@ -9,9 +9,14 @@ const did = (c) => `did:plc:${c.repeat(24)}`;
 const OWNER = did("b");
 const ALICE = did("c");
 const MALLORY = did("d");
-const COLLECTION = "im.byk.comment";
+const COLLECTION = "garden.msg.post";
+const OVERRIDES = "garden.msg.override";
 const DECISIONS = "im.byk.commentDecision";
 const PAGE = "https://byk.im/posts/hello/";
+const ALBUM = "https://photos.byk.im/trip";
+const BLOG = `at://${OWNER}/site.standard.publication/blog`;
+const POST_DOC = `at://${OWNER}/site.standard.document/hello`;
+const ALBUM_DOC = `at://${OWNER}/site.standard.document/trip`;
 
 let mf, net;
 
@@ -47,7 +52,7 @@ async function network(request) {
     }
     const value = net.records[`at://${q.get("repo")}/${q.get("collection")}/${q.get("rkey")}`];
     return value
-      ? Response.json({ cid: `cid-of-${q.get("rkey")}`, value })
+      ? Response.json({ value })
       : Response.json({ error: "RecordNotFound" }, { status: 400 });
   }
   if (url.hostname === "index.example") {
@@ -81,10 +86,6 @@ async function network(request) {
     net.notified.push(await request.text());
     return new Response("ok");
   }
-  if (url.hostname === "byk.im") {
-    return new Response(null, { status: url.pathname === "/posts/hello/" ? 200 : 404 });
-  }
-  if (url.hostname === "photos.byk.im") return new Response("a share page");
   return new Response(null, { status: 404 });
 }
 
@@ -101,6 +102,7 @@ before(async () => {
       OWNER_DID: OWNER,
       SITES: "https://byk.im, https://photos.byk.im",
       COLLECTION,
+      OVERRIDES,
       DECISIONS,
       BACKLINKS_URL: "https://index.example",
       BLUESKY_URL: "https://bluesky.example",
@@ -118,34 +120,42 @@ after(() => mf.dispose());
 
 beforeEach(async () => {
   net = {
-    calls: [], notified: [], backlinks: [], shares: {}, posts: {}, threads: {}, records: {}, down: new Set(),
+    calls: [], notified: [], backlinks: [], shares: {}, posts: {}, threads: {}, down: new Set(),
     accounts: {
       [OWNER]: { handle: "byk.im" },
       [ALICE]: { handle: "alice.example" },
       [MALLORY]: { handle: "byk.im" }, // claims someone else's name
     },
+    records: {
+      [BLOG]: { url: "https://byk.im", name: "Blog" },
+      [POST_DOC]: { site: BLOG, path: "/posts/hello/", title: "Hello" },
+      // Loose, so without a publication.
+      [ALBUM_DOC]: { site: "https://photos.byk.im", path: "/trip", title: "Trip" },
+    },
     dns: { "byk.im": OWNER, "alice.example": ALICE },
   };
   const db = await mf.getD1Database("DB");
-  for (const t of ["comments", "decisions", "rejected", "synced", "posts", "shared"]) await db.exec(`DELETE FROM ${t}`);
+  for (const t of ["comments", "decisions", "rejected", "synced", "posts", "shared", "documents"]) await db.exec(`DELETE FROM ${t}`);
 });
 
 let n = 0;
 function comment(author, extra = {}) {
   const uri = `at://${author}/${COLLECTION}/c${n++}`;
-  net.records[uri] = { $type: COLLECTION, subject: PAGE, text: "Hello", createdAt: "2026-12-29T18:00:00Z", ...extra };
+  net.records[uri] = { $type: COLLECTION, thread: POST_DOC, textContent: "Hello", createdAt: "2026-12-29T18:00:00Z", ...extra };
   return uri;
 }
 function decide(action, target, author = OWNER) {
-  const uri = `at://${author}/${DECISIONS}/d${n++}`;
-  net.records[uri] = { action, target };
+  const hide = action === "hide";
+  const uri = `at://${author}/${hide ? OVERRIDES : DECISIONS}/d${n++}`;
+  net.records[uri] = { action, [hide ? "subject" : "target"]: target };
   return uri;
 }
 async function call(path, uri) {
   const res = await mf.dispatchFetch(`https://comments.byk.im${path}`, uri && { method: "POST", body: JSON.stringify({ uri }) });
   return { status: res.status, body: await res.json() };
 }
-const show = async (page = PAGE) => (await call(`/comments?subject=${encodeURIComponent(page)}`)).body;
+const show = async (subject = PAGE, thread = POST_DOC) =>
+  (await call(`/comments?${new URLSearchParams({ subject, thread })}`)).body;
 const until = async (check) => {
   for (let i = 0; i < 100; i++) {
     if (await check()) return;
@@ -218,21 +228,27 @@ test("block beats approval, hide affects one comment, undo restores", async () =
 });
 
 test("bad comments are refused", async () => {
+  const elsewhere = `at://${OWNER}/site.standard.document/elsewhere`;
+  net.records[elsewhere] = { site: "https://byk.im.evil.example", path: "/posts/hello/" };
+  net.records[POST_DOC.replace(OWNER, ALICE)] = net.records[POST_DOC];
   const cases = {
-    "another site": { subject: "https://evil.example/" },
-    "lookalike site": { subject: "https://byk.im.evil.example/" },
-    "missing page": { subject: "https://byk.im/nope/" },
-    "not canonical": { subject: `${PAGE}?utm=1` },
-    empty: { text: "   " },
-    "too long": { text: "x".repeat(1001) },
-    "too many bytes": { text: "👩‍🚀".repeat(400) },
+    "no document": { thread: undefined },
+    "someone else's document": { thread: POST_DOC.replace(OWNER, ALICE) },
+    "missing document": { thread: `${POST_DOC}2` },
+    "not a document": { thread: BLOG },
+    "document for another site": { thread: elsewhere },
+    "page on another site": { page: "https://evil.example/" },
+    "page outside the document": { page: "https://byk.im/posts/other/" },
+    "page not canonical": { page: `${PAGE}?utm=1` },
+    empty: { textContent: "   " },
+    "too long": { textContent: "x".repeat(3001) },
     "no date": { createdAt: "yesterday-ish" },
-    "text is not text": { text: { a: 1 } },
+    "text is not text": { textContent: { a: 1 } },
   };
   for (const [name, extra] of Object.entries(cases)) {
     assert.equal((await call("/comments", comment(ALICE, extra))).status, 400, name);
   }
-  for (const uri of ["", "nonsense", `at://${ALICE}/app.bsky.feed.post/x`, "at://did:web:localhost:8080/im.byk.comment/x"]) {
+  for (const uri of ["", "nonsense", `at://${ALICE}/app.bsky.feed.post/x`, "at://did:web:localhost:8080/garden.msg.post/x"]) {
     assert.equal((await call("/comments", uri || " ")).status, 400, uri);
   }
 });
@@ -255,7 +271,7 @@ test("the schedule catches edits, deletions and quiet decisions", async () => {
   await call("/comments", edited);
   await call("/comments", deleted);
   decide("trust", ALICE);
-  net.records[edited].text = "Edited";
+  net.records[edited].textContent = "Edited";
   delete net.records[deleted];
   await cron();
   await until(async () => (await show()).comments[0]?.text === "Edited");
@@ -272,7 +288,7 @@ test("an unreachable server changes nothing", async () => {
 });
 
 test("comments made elsewhere are found, and junk is only read once", async () => {
-  const junk = comment(ALICE, { text: "" });
+  const junk = comment(ALICE, { textContent: "" });
   const good = comment(OWNER);
   net.backlinks = [junk, good].map((uri) => {
     const [, , d, collection, rkey] = uri.split("/");
@@ -280,24 +296,29 @@ test("comments made elsewhere are found, and junk is only read once", async () =
   });
   await show();
   await until(async () => (await show()).comments.length === 1);
+  const asked = new URL(net.calls.find((c) => c.includes("index.example"))).searchParams;
+  assert.deepEqual([asked.get("subject"), asked.get("source")], [POST_DOC, `${COLLECTION}:thread`]);
   const db = await mf.getD1Database("DB");
   assert.equal((await db.prepare("SELECT uri FROM rejected").first("uri")), junk);
 });
 
 test("counts cover one album and only what is shown", async () => {
-  const album = "https://photos.byk.im/trip";
-  for (const subject of [`${album}/aaa`, `${album}/aaa`, `${album}/bbb`, album, `${album}-2/ccc`]) {
-    assert.equal((await call("/comments", comment(OWNER, { subject }))).body.status, "shown");
+  const on = (author, page) => call("/comments", comment(author, { thread: ALBUM_DOC, page }));
+  for (const page of [`${ALBUM}/aaa`, `${ALBUM}/aaa`, `${ALBUM}/bbb`, undefined]) {
+    assert.equal((await on(OWNER, page)).body.status, "shown");
   }
-  await call("/comments", comment(ALICE, { subject: `${album}/bbb` })); // still pending
-  const { body } = await call(`/counts?under=${encodeURIComponent(`${album}/`)}`);
-  assert.deepEqual(body, { [`${album}/aaa`]: 2, [`${album}/bbb`]: 1 });
+  assert.equal((await on(OWNER, `${ALBUM}-2/ccc`)).status, 400);
+  await on(ALICE, `${ALBUM}/bbb`); // still pending
+  const { body } = await call(`/counts?under=${encodeURIComponent(`${ALBUM}/`)}`);
+  assert.deepEqual(body, { [`${ALBUM}/aaa`]: 2, [`${ALBUM}/bbb`]: 1 });
+  assert.equal((await show(ALBUM, ALBUM_DOC)).comments.length, 1);
+  assert.equal((await show(`${ALBUM}/aaa`, ALBUM_DOC)).comments.length, 2);
   assert.equal((await call("/counts?under=https://evil.example/")).status, 400);
 });
 
 test("comments are kept apart by page and closed to unknown sites", async () => {
   await call("/comments", comment(OWNER));
-  assert.equal((await show("https://photos.byk.im/p/1/")).comments.length, 0);
+  assert.equal((await show(ALBUM, ALBUM_DOC)).comments.length, 0);
   assert.equal((await call("/comments?subject=https://evil.example/")).status, 400);
 });
 
@@ -422,11 +443,25 @@ test("one person cannot flood a page, and a visit stays within the request limit
   assert.ok(net.calls.length <= 50, `${net.calls.length} requests`);
 });
 
-test("a reply names the version of the comment it answers", async () => {
-  const first = comment(OWNER, { text: "👩‍🚀".repeat(300) });
+test("a page opens for comments once its document exists, and survives an outage", async () => {
+  const { [ALBUM_DOC]: album } = net.records;
+  delete net.records[ALBUM_DOC];
+  assert.equal((await show(ALBUM, ALBUM_DOC)).document, null);
+  net.records[ALBUM_DOC] = album;
+  assert.equal((await show(ALBUM, ALBUM_DOC)).document, ALBUM);
+  assert.equal((await show(PAGE, ALBUM_DOC)).document, null);
+
+  const db = await mf.getD1Database("DB");
+  await db.exec("UPDATE documents SET checked_at = 1");
+  net.down.add("pds.example");
+  assert.equal((await show(ALBUM, ALBUM_DOC)).document, ALBUM);
+  assert.equal((await show()).document, null);
+});
+
+test("replies name the comment they answer", async () => {
+  const first = comment(OWNER);
   await call("/comments", first);
-  const [shown] = (await show()).comments;
-  assert.equal(shown.cid, `cid-of-${first.split("/").pop()}`);
-  await call("/comments", comment(OWNER, { parent: { uri: first, cid: shown.cid } }));
-  assert.equal((await show()).comments.find((c) => c.uri !== first).parent, first);
+  await call("/comments", comment(OWNER, { replyTo: first }));
+  await call("/comments", comment(OWNER, { replyTo: `at://${ALICE}/app.bsky.feed.post/x` }));
+  assert.deepEqual((await show()).comments.map((c) => c.parent), [null, first, null]);
 });

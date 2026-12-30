@@ -12,6 +12,8 @@
  *                                     and people are sent on to byk.im/photos
  *   GET /<slug>/<photo>/preview.jpg   the picture for those previews (some apps can't show WebP)
  *   GET /latest.jpg                   the newest album's cover, for the preview of byk.im/photos
+ *   GET /.well-known/site.standard.publication
+ *                                     proves that the standard.site record for these albums is ours
  *   GET /status.json                  when each album was last read, and any problem
  *
  * What was read from Google is kept in the STATE namespace. An album is read again when
@@ -19,6 +21,8 @@
  *
  * To change this Worker, edit it here and run `npx wrangler deploy` in this folder.
  */
+
+import { PHOTOS_PUBLICATION_URI, albumUri } from "../../src/lib/atproto-records.mjs";
 
 const WIDTHS = [480, 960, 1600, 2400];
 
@@ -43,6 +47,7 @@ export default {
     if (request.method !== "GET" && request.method !== "HEAD") return text("Method not allowed", 405);
     if (pathname === "/") return Response.redirect(SITE, 302);
     if (pathname === "/robots.txt") return text("User-agent: *\nAllow: /\n", 200, HOUR);
+    if (pathname === "/.well-known/site.standard.publication") return text(PHOTOS_PUBLICATION_URI, 200, HOUR);
     if (pathname === "/albums.json") return listAlbums(env, ctx);
     if (pathname === "/status.json") return status(env);
 
@@ -135,7 +140,8 @@ async function sharePage(slug, id, env, ctx) {
 <meta charset="utf-8">
 <title>${title}</title>
 <link rel="canonical" href="${url}">
-<meta name="description" content="${description}">
+<link rel="site.standard.publication" href="${PHOTOS_PUBLICATION_URI}">
+${single ? "" : `<link rel="site.standard.document" href="${albumUri(slug)}">\n`}<meta name="description" content="${description}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Read at BYK's">
 <meta property="og:title" content="${title}">

@@ -1,8 +1,11 @@
 /**
  * Comments in the gallery: on an album, under its photos, and on each photo, in a panel in the
  * viewer. A page is known to the comments Worker by its share link on photos.byk.im, which stays
- * the same however /photos works. Nothing appears unless that Worker's script has loaded.
+ * the same however /photos works. Both kinds of comment belong to the album's standard.site
+ * record; those on a photo also say which one. Nothing appears unless that Worker's script has loaded.
  */
+import { albumUri } from "../lib/atproto-records.mjs";
+
 const OPEN_KEY = "photos:comments";
 
 export interface PhotoComments {
@@ -26,6 +29,8 @@ export function setUpComments(
   const panel = dialog.querySelector<HTMLElement>("[data-comments]")!;
   const section = root.querySelector<HTMLElement>("[data-album-comments]")!;
   const jump = root.querySelector<HTMLButtonElement>("[data-show-comments]")!;
+  const thread = albumUri(album.split("/").pop()!);
+  for (const element of root.querySelectorAll("site-comments")) element.setAttribute("thread", thread);
   let counts: Record<string, number> = {};
   let photo = "";
   let ready = false;

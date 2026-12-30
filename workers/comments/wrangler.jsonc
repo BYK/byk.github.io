@@ -23,8 +23,10 @@
     // Origins that may receive comments, comma separated. Photos and albums are known
     // by their share links, which are on photos.byk.im.
     "SITES": "https://byk.im,https://photos.byk.im",
-    // Record types. Also listed in each site's client-metadata.json scope.
-    "COLLECTION": "im.byk.comment",
+    // Record types. Also listed in each site's client-metadata.json scope. The first two are
+    // from https://github.com/erlend-sh/thread-lexicon, which has no way to approve a person.
+    "COLLECTION": "garden.msg.post",
+    "OVERRIDES": "garden.msg.override",
     "DECISIONS": "im.byk.commentDecision",
     // Finds comments made without telling this Worker. Set to "" to turn off,
     // or point it at your own Constellation instance.
