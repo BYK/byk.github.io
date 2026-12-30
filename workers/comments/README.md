@@ -41,7 +41,7 @@ https address that accepts a plain-text POST, such as an ntfy topic.
   album's KV entry therefore leaves its comments behind. So may removing a photo from the album
   and adding it again.
 - `COLLECTION` and `DECISIONS` in `wrangler.jsonc` must match the scope in
-  `public/comments/client-metadata.json` at the top of the repository.
+  `src/pages/comments/client-metadata.json.ts` at the top of the repository.
 - Bluesky posts that link to a page appear below its comments, with their replies. They wait for
   approval like comments do, but likes and reposts on the linking posts count straight away. A page
   is checked when somebody visits, at most every 15 minutes. Posts Bluesky has moderated, and
