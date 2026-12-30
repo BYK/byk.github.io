@@ -24,7 +24,7 @@
  */
 
 import config from "../config.mjs";
-import { PHOTOS_PUBLICATION_RKEY, PHOTOS_PUBLICATION_URI, PUBLICATION_DID, recordKey } from "./atproto-records.mjs";
+import { PHOTOS_PUBLICATION_NAME, PHOTOS_PUBLICATION_RKEY, PHOTOS_PUBLICATION_URI, PUBLICATION_DID, recordKey } from "./atproto-records.mjs";
 
 export { PHOTOS_PUBLICATION_RKEY, PHOTOS_PUBLICATION_URI, PUBLICATION_DID };
 
@@ -150,7 +150,7 @@ export function buildPhotosPublicationRecord(): PublicationRecord {
   return {
     ...buildPublicationRecord(),
     url: config.photos,
-    name: "Photos by BYK",
+    name: PHOTOS_PUBLICATION_NAME,
     description: "Photo albums by Burak Yigit Kaya.",
   };
 }

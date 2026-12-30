@@ -22,7 +22,7 @@
  * To change this Worker, edit it here and run `npx wrangler deploy` in this folder.
  */
 
-import { PHOTOS_PUBLICATION_URI, albumUri } from "../../src/lib/atproto-records.mjs";
+import { PHOTOS_PUBLICATION_NAME, PHOTOS_PUBLICATION_URI, albumUri } from "../../src/lib/atproto-records.mjs";
 
 const WIDTHS = [480, 960, 1600, 2400];
 
@@ -143,7 +143,7 @@ async function sharePage(slug, id, env, ctx) {
 <link rel="site.standard.publication" href="${PHOTOS_PUBLICATION_URI}">
 ${single ? "" : `<link rel="site.standard.document" href="${albumUri(slug)}">\n`}<meta name="description" content="${description}">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Read at BYK's">
+<meta property="og:site_name" content="${PHOTOS_PUBLICATION_NAME}">
 <meta property="og:title" content="${title}">
 <meta property="og:description" content="${description}">
 <meta property="og:url" content="${url}">
