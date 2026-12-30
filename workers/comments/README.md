@@ -47,6 +47,9 @@ https address that accepts a plain-text POST, such as an ntfy topic.
   is checked when somebody visits, at most every 15 minutes. Posts Bluesky has moderated, and
   people who ask not to be shown to signed-out readers, are left out. Set `BLUESKY_URL` to `""` to
   turn this off.
+- A comment has the same fields as in
+  [CathalByrneGit/atproto-comments](https://github.com/CathalByrneGit/atproto-comments), under a
+  different record name, so that either project's code can read the other's comments.
 - Another site using this should pick record names under its own domain. Signing in lets a site
   write that type of record to your account, so with one shared name, any site could comment as
   you on all the others.

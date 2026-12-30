@@ -13,16 +13,25 @@
           "subject": {
             "type": "string",
             "format": "uri",
+            "maxLength": 512,
             "description": "Canonical URL of the page, without query or fragment."
           },
-          "text": { "type": "string", "minLength": 1, "maxLength": 12000, "maxGraphemes": 3000 },
+          "text": { "type": "string", "minLength": 1, "maxLength": 4096, "maxGraphemes": 1000 },
           "parent": {
-            "type": "string",
-            "format": "at-uri",
-            "description": "The comment this replies to."
+            "type": "ref",
+            "ref": "#parent",
+            "description": "The exact version of the comment this replies to, on the same page."
           },
           "createdAt": { "type": "string", "format": "datetime" }
         }
+      }
+    },
+    "parent": {
+      "type": "object",
+      "required": ["uri", "cid"],
+      "properties": {
+        "uri": { "type": "string", "format": "at-uri" },
+        "cid": { "type": "string", "format": "cid" }
       }
     }
   }

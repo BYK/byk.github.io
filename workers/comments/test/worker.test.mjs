@@ -1,6 +1,6 @@
 /** Runs the real Worker in workerd against a pretend network. */
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { after, before, beforeEach, test } from "node:test";
 import { build } from "esbuild";
 import { Miniflare, Response } from "miniflare";
@@ -47,7 +47,7 @@ async function network(request) {
     }
     const value = net.records[`at://${q.get("repo")}/${q.get("collection")}/${q.get("rkey")}`];
     return value
-      ? Response.json({ value })
+      ? Response.json({ cid: `cid-of-${q.get("rkey")}`, value })
       : Response.json({ error: "RecordNotFound" }, { status: 400 });
   }
   if (url.hostname === "index.example") {
@@ -224,7 +224,8 @@ test("bad comments are refused", async () => {
     "missing page": { subject: "https://byk.im/nope/" },
     "not canonical": { subject: `${PAGE}?utm=1` },
     empty: { text: "   " },
-    "too long": { text: "x".repeat(3001) },
+    "too long": { text: "x".repeat(1001) },
+    "too many bytes": { text: "👩‍🚀".repeat(400) },
     "no date": { createdAt: "yesterday-ish" },
     "text is not text": { text: { a: 1 } },
   };
@@ -419,4 +420,13 @@ test("one person cannot flood a page, and a visit stays within the request limit
   net.calls = [];
   assert.equal((await visit()).pending, 5);
   assert.ok(net.calls.length <= 50, `${net.calls.length} requests`);
+});
+
+test("a reply names the version of the comment it answers", async () => {
+  const first = comment(OWNER, { text: "👩‍🚀".repeat(300) });
+  await call("/comments", first);
+  const [shown] = (await show()).comments;
+  assert.equal(shown.cid, `cid-of-${first.split("/").pop()}`);
+  await call("/comments", comment(OWNER, { parent: { uri: first, cid: shown.cid } }));
+  assert.equal((await show()).comments.find((c) => c.uri !== first).parent, first);
 });
