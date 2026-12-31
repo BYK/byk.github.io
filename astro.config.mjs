@@ -20,6 +20,9 @@ export default defineConfig({
     }),
   },
   site: "https://byk.im",
+  // Cloudflare's free plan doesn't resize images, so the build makes every size.
+  // This gives each image a `srcset`, including the ones inside posts.
+  image: { layout: "constrained" },
   build: {
     assetsPrefix: "https://byk.im/",
   },

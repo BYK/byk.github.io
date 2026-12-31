@@ -9,6 +9,11 @@ import defaultImage from "../../assets/article.png";
 
 import { render } from 'astro:content';
 const isOdd = num % 2;
+const image = postData.data.image ?? defaultImage;
+// The box is always 200px tall and crops the sides of wide images, so the image
+// has to be at least this wide to fill it.
+const coverWidth = Math.ceil(200 * Math.max(1, image.width / image.height));
+const sizes = `(min-width: 768px) ${coverWidth}px, max(100vw - 56px, ${coverWidth}px)`;
 const { remarkPluginFrontmatter } = await render(postData);
 ---
 <article
@@ -26,7 +31,7 @@ const { remarkPluginFrontmatter } = await render(postData);
     <div class="grid grid-cols-1 lg:grid-cols-[200px_auto] md:grid-cols-[200px_auto] gap-10 items-center">
         <div class="post_image">
             <a href={ '/posts/' + postData.data.slug }>
-                <Image src={postData?.data?.image ? postData.data.image : defaultImage} width="750" alt={ postData.data.title } class:list={[ 'rounded-[15px] image-shine object-cover h-[200px]', { "rotate-2": isOdd, "-rotate-2": !isOdd } ]}  />
+                <Image src={image} width="750" widths={[200, 400, 600, 750]} sizes={sizes} alt={ postData.data.title } class:list={[ 'rounded-[15px] image-shine object-cover h-[200px]', { "rotate-2": isOdd, "-rotate-2": !isOdd } ]}  />
             </a>
         </div>
         <div class="post_intro">
