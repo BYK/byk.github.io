@@ -67,6 +67,7 @@ button:disabled { opacity: 0.6; cursor: default; }
   background: none; color: inherit; font-weight: 700;
   border: 1px solid var(--muted); border-radius: 12px; padding: 0.625rem 1.25rem;
 }
+.secondary svg { width: 1.25em; height: 1.25em; margin-right: 0.5em; vertical-align: -0.25em; fill: #1185fe; }
 .who, .guest { display: grid; gap: 0.75rem; }
 .guest { grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); align-items: end; }
 .guest button { justify-self: start; }
