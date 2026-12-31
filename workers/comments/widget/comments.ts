@@ -7,6 +7,7 @@
  * <site-comments-queue> finishes sign-in, confirms email addresses, and is where the owner moderates.
  */
 import type { Account } from "./auth";
+import { random, sha256 } from "../src/jwt";
 import * as mail from "./email";
 import { Passages, type Quote } from "./passages";
 import css from "./style";
@@ -236,10 +237,10 @@ abstract class Base extends HTMLElement {
 
   /** Show the server that this is the owner. See src/owner.ts. */
   private async unlock(): Promise<string> {
-    const secret = mail.newSecret();
+    const secret = random();
     const uri = await this.account!.create(this.settings!.decisionCollection, {
       action: "session",
-      target: `sha256:${await mail.sha256(secret)}`,
+      target: `sha256:${await sha256(secret)}`,
     });
     try {
       await api("/owner", { uri, secret });
