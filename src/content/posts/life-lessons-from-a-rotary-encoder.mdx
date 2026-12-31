@@ -10,7 +10,7 @@ slug: life-lessons-from-a-rotary-encoder
 import { Image } from "astro:assets";
 import rotaryEncoderPulse from "../../assets/rotary-encoder-pulse.png";
 import incrementalDirectionalRotaryEncoder from "../../assets/incremental-directional-rotary-encoder.gif";
-import lilaRotaryEncoderTwist from "../../assets/lila-rotary-encoder-twist.gif";
+import lilaRotaryEncoderTwist from "../../assets/lila-rotary-encoder-twist.mp4";
 
 Recently I got back into an archaic pastime activity of mine: working on hobby electronics. I already had a breadboard lying around but since I am lazy I wanted an Arduino board, complete with all the things I may possibly need: push buttons, LEDs, a 7-segment display, a dot-matrix LCD etc. I bought a [TinyLab](https://www.robotistan.com/tinylab-exclusive-kit) experiment board based on the recommendation from my poorer self [from 6 years ago on Facebook](https://www.facebook.com/madBYK/posts/10154533891557907). I know Facebook is an evil machine forced upon us by our alien overlords but it has a tender side surfacing ancient wisdom via its memories feature. Anyway, one of the crucial and interesting components on the board was the rotary encoder. With its infinite, tactile rotation and the new-found popularity among the mechanical keyboard community, this little knob quickly became my new obsession. Trying to read from what’s passing through its contacts would lead to profound realizations about life, universe, and everything — moving our understanding of 42, an inch forward.
 
@@ -55,10 +55,17 @@ The solution to detecting the direction of a “click” is also simple: just do
 
 I tried blaming the compiler gods but they were too busy torturing my boxed copy who is learning Rust from a borrowed future memory segment[^1]. Thus, I seized this rare moment where I got to put my computer science knowledge to work. I was going to build a state machine as [one wise blog post](https://readwise.io/reader/shared/01jfx8n0nkgmnsjk9zmx31y2zj) suggested. The idea is deceptively simple: not all states you can read from the pins are valid states. For instance, if you look at the wave picture above, you’d see that when you are turning in one direction, you should never see pin A from going low to high while B is 0. So you construct a state table, listing all states and valid state transitions you may accept, and ignore everything else. Doing this fixed all the weird direction jumps! The little cost I paid was some skipped clicks very occasionally but that’s a little price to pay for stability.
 
-<Image
+<video
   src={lilaRotaryEncoderTwist}
   width="750"
-  alt="Short clip of a rotary encoder being used to control a number on a 7-segment display."
+  height="450"
+  class="mx-auto rounded-lg"
+  aria-label="Short clip of a rotary encoder being used to control a number on a 7-segment display."
+  autoplay
+  loop
+  muted
+  playsinline
+  controls
 />
 
 Although this was a success, I was simply wondering why I had to use actual math and science and how these invalid state transitions could happen in the first place. After some googling, it finally hit me: nothing is ideal, especially mechanical contacts! We can model them and show diagrams like the ones above as their idealized approximations but real world is just messy. It was simply the stuttering of these imperfect copper contacts, sending hysterical signals to my code which expected a perfect square wave. No wonder why it was confused.
