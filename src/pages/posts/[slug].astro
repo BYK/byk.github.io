@@ -59,11 +59,14 @@ const author = await getEntry(entry.data.author);
       ">
       <Content />
   </div>
-  <Subscribe card />
 </article>
 
-<div class="mx-auto max-w-screen-lg px-7 lg:px-0 pt-10 mb-10 grid gap-10 lg:grid-cols-[minmax(0,1fr)_220px] lg:items-start">
-  <div class="lg:order-last"><AuthorInfo authorData={author} /></div>
+<div class="mx-auto max-w-screen-lg px-7 lg:px-0 mt-12 mb-10">
+  {/* Once signed up, the card is a single line, so the author box flattens to match. */}
+  <div class="group/end mb-10 grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_240px] lg:has-[[data-subscribe-pitch][hidden]]:grid-cols-[minmax(0,1fr)_auto]">
+    <Subscribe card />
+    <AuthorInfo authorData={author} />
+  </div>
   <Comments slug={entry.data.slug} />
 </div>
 <div class="w-full h-[3px] overflow-hidden gradient-line"></div>
