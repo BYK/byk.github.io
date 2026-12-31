@@ -4,6 +4,8 @@
  */
 import { Gone, getRecord, isDid, parseAtUri, read, resolveIdentity } from "./atproto";
 import type { Env } from "./common";
+import { digest } from "./jwt";
+import { emailOf } from "./people";
 
 const MAX_IMAGE = 1024 * 1024;
 const IMAGE = /^image\/(png|jpeg|webp|gif|avif)$/;
@@ -15,6 +17,12 @@ async function image(url: string): Promise<Blob | null> {
 }
 
 async function findAvatar(env: Env, did: string): Promise<Blob | null> {
+  if (!isDid(did)) {
+    const email = env.GRAVATAR_URL ? await emailOf(env, did) : null;
+    if (!email) return null;
+    const hash = [...new Uint8Array(await digest(email))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return image(`${env.GRAVATAR_URL}/${hash}?s=96&d=404`);
+  }
   try {
     const { pds } = await resolveIdentity(did);
     const at = parseAtUri(`at://${did}/app.bsky.actor.profile/self`)!;
@@ -33,16 +41,14 @@ async function findAvatar(env: Env, did: string): Promise<Blob | null> {
 /** The picture of somebody who has commented here, or a 404 that is also worth remembering. */
 export async function avatar(env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   const did = decodeURIComponent(url.pathname.slice("/avatar/".length));
-  const key = `${url.origin}/avatar/${did}`;
-  const saved = isDid(did) && (await caches.default.match(key));
+  const key = `${url.origin}/avatar/${encodeURIComponent(did)}`;
+  const saved = await caches.default.match(key);
   if (saved) return saved;
-  const known =
-    isDid(did) &&
-    (await env.DB.prepare(
-      "SELECT 1 FROM comments WHERE did = ?1 UNION ALL SELECT 1 FROM posts WHERE did = ?1 LIMIT 1",
-    )
-      .bind(did)
-      .first());
+  const known = await env.DB.prepare(
+    "SELECT 1 FROM comments WHERE did = ?1 UNION ALL SELECT 1 FROM posts WHERE did = ?1 LIMIT 1",
+  )
+    .bind(did)
+    .first();
   if (!known) return new Response(null, { status: 404 });
 
   let picture: Blob | null = null;

@@ -5,6 +5,7 @@
  */
 import { getJson, resolveIdentity } from "./atproto";
 import { DOCUMENT, Refused, type Env } from "./common";
+import { newKey, publicPart, random, sha256, sign } from "./jwt";
 
 const SCOPE = `atproto repo:${DOCUMENT} blob:image/*`;
 const FLOW_MINUTES = 10;
@@ -32,34 +33,6 @@ interface Session extends Server {
   refresh: string;
   expiresAt: number;
   refreshedAt: number;
-}
-
-// ---- Keys and signatures ---------------------------------------------------------------
-
-const ALGORITHM = { name: "ECDSA", namedCurve: "P-256" };
-const bytes = (text: string) => new TextEncoder().encode(text);
-const base64url = (data: ArrayBuffer | Uint8Array) =>
-  btoa(String.fromCharCode(...new Uint8Array(data as ArrayBuffer)))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
-const sha256 = async (text: string) =>
-  base64url(await crypto.subtle.digest("SHA-256", bytes(text)));
-
-async function newKey(): Promise<JsonWebKey> {
-  const pair = (await crypto.subtle.generateKey(ALGORITHM, true, ["sign"])) as CryptoKeyPair;
-  return (await crypto.subtle.exportKey("jwk", pair.privateKey)) as JsonWebKey;
-}
-
-const publicPart = ({ kty, crv, x, y }: JsonWebKey) => ({ kty, crv, x, y });
-
-async function sign(key: JsonWebKey, header: object, claims: object) {
-  const part = (value: object) => base64url(bytes(JSON.stringify(value)));
-  const body = `${part({ alg: "ES256", ...header })}.${part(claims)}`;
-  const signer = await crypto.subtle.importKey("jwk", key, ALGORITHM, false, ["sign"]);
-  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, signer, bytes(body));
-  return `${body}.${base64url(signature)}`;
 }
 
 // ---- Storage ---------------------------------------------------------------------------

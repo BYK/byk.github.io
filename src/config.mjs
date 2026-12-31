@@ -12,6 +12,10 @@ export default {
   photos: "https://photos.byk.im",
   // Stores and serves comments. See workers/comments.
   comments: "https://comments.byk.im",
+  // Lets Chrome confirm commenters' email addresses. See workers/comments/README.md.
+  // Runs out on 2 March 2027.
+  chromeTrialToken:
+    "ArUzob+o4VnWz42u02dYSLAw2XfJ2KW3QBrm+2ec8IJYQXBxpWiuxuo/RX/AcaQilw34ET0yPDgysPFHh5aCkA0AAABseyJvcmlnaW4iOiJodHRwczovL2J5ay5pbTo0NDMiLCJmZWF0dXJlIjoiRW1haWxWZXJpZmljYXRpb25Qcm90b2NvbCIsImV4cGlyeSI6MTgwMzk0NTYwMCwiaXNTdWJkb21haW4iOnRydWV9",
   social: {
     facebook: "https://www.facebook.com/madBYK/",
     github: "https://github.com/BYK",

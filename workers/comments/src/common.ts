@@ -8,6 +8,15 @@ export interface Env {
   DECISIONS: string;
   NOTES?: string;
   AVATARS_URL?: string;
+  GRAVATAR_URL?: string;
+  /** Where this Worker is. Part of the addresses of people and comments that live here. */
+  ORIGIN: string;
+  LOOPS_TEMPLATE?: string;
+  LOOPS_API_KEY?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  MICROSOFT_CLIENT_ID?: string;
+  MICROSOFT_CLIENT_SECRET?: string;
   MODERATION_URL: string;
   BACKLINKS_URL?: string;
   BLUESKY_URL?: string;
@@ -35,9 +44,15 @@ export const STATUS = `CASE
   WHEN EXISTS (SELECT 1 FROM decisions
     WHERE (action = 'hide' AND target = c.uri) OR (action = 'block' AND target = c.did))
     THEN 'hidden'
-  WHEN EXISTS (SELECT 1 FROM decisions WHERE action = 'trust' AND target = c.did)
+  WHEN EXISTS (SELECT 1 FROM decisions
+    WHERE (action = 'show' AND target = c.uri) OR (action = 'trust' AND target = c.did))
     THEN 'shown'
   ELSE 'pending' END`;
+
+/** People and comments without an atproto account are known by an address on this Worker. */
+export const guestComment = (env: Env, id: string) => `${env.ORIGIN}/c/${id}`;
+export const guestPerson = (env: Env, id: string, confirmed: boolean) =>
+  `${env.ORIGIN}/p/${confirmed ? "v" : "u"}-${id}`;
 
 /** The URL if it is on one of our sites and in canonical form, otherwise null. */
 export function ownPage(env: Env, value: unknown): string | null {
