@@ -1,0 +1,29 @@
+import config from "../../config.mjs";
+
+// Tells people's atproto servers which site is asking them to sign in, and what
+// it may write to their account. Its own address is the site's client ID.
+
+// Must match COLLECTION, OVERRIDES and DECISIONS in workers/comments/wrangler.jsonc.
+const COLLECTIONS = ["garden.msg.post", "garden.msg.override", "im.byk.commentDecision"];
+
+export function GET() {
+  const metadata = {
+    client_id: new URL("/comments/client-metadata.json", config.url).href,
+    client_name: config.title,
+    client_uri: config.url,
+    redirect_uris: [new URL("/comments/", config.url).href],
+    scope: [
+      "atproto",
+      ...COLLECTIONS.map((c) => `repo:${c}?action=create&action=delete`),
+    ].join(" "),
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+    application_type: "web",
+    dpop_bound_access_tokens: true,
+  };
+
+  return new Response(`${JSON.stringify(metadata, null, 2)}\n`, {
+    headers: { "content-type": "application/json; charset=utf-8" },
+  });
+}

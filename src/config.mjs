@@ -8,6 +8,8 @@ export default {
   url: "https://byk.im",
   // Serves the albums and images for /photos. See workers/photos.
   photos: "https://photos.byk.im",
+  // Stores and serves comments. See workers/comments.
+  comments: "https://comments.byk.im",
   social: {
     facebook: "https://www.facebook.com/madBYK/",
     github: "https://github.com/BYK",

@@ -1,0 +1,15 @@
+---
+/** Where sign-in returns to, and where the owner approves comments. */
+import config from "../../config.mjs";
+import Base from "../../layouts/Base.astro";
+---
+
+<Base>
+  <section class="comments mx-auto max-w-screen-lg px-7 lg:px-0 pt-10 mb-10">
+    <site-comments-queue></site-comments-queue>
+    <noscript>
+      <p>This page needs JavaScript.</p>
+    </noscript>
+  </section>
+  <script is:inline type="module" src={`${config.comments}/comments.js`}></script>
+</Base>

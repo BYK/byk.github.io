@@ -1,0 +1,582 @@
+/**
+ * <site-comments subject="https://…" thread="at://…"> shows and accepts comments for one page.
+ * The thread is the page's standard.site document, by default the one the page links to. Both
+ * may change, or start out empty, and the subject goes last. Fires "commentschange" with { subject, count }.
+ * <site-comments-queue> finishes sign-in and is where the owner moderates.
+ */
+import type { Account } from "./auth";
+import css from "./style";
+
+interface Comment {
+  uri: string;
+  did: string;
+  handle: string | null;
+  subject: string;
+  parent: string | null;
+  text: string;
+  created_at: string;
+}
+interface Settings {
+  owner: string;
+  collection: string;
+  overrideCollection: string;
+  decisionCollection: string;
+}
+interface Decision {
+  uri: string;
+  action: "trust" | "block" | "hide";
+  target: string;
+  handle: string | null;
+  text: string | null;
+}
+
+const API = new URL(import.meta.url).origin;
+const SIGNED_IN_KEY = "site-comments:did";
+const MAX_TEXT = 3000;
+
+type Child = Node | string | false | null | undefined;
+function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: Partial<HTMLElementTagNameMap[K]> & { class?: string } = {},
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const { class: className, ...rest } = props;
+  const node = Object.assign(document.createElement(tag), rest);
+  if (className) node.className = className;
+  node.append(...(children.filter(Boolean) as (Node | string)[]));
+  return node;
+}
+
+async function api<T>(path: string, uri?: string, page?: string): Promise<T> {
+  const res = await fetch(
+    API + path,
+    uri === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ uri, page }),
+        },
+  );
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error);
+  return body;
+}
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const formatDate = (iso: string) =>
+  new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+/** A handle that doesn't check out is never shown as though it did. */
+const nameOf = (c: { handle: string | null; did?: string; target?: string }) =>
+  c.handle ? `@${c.handle}` : (c.did ?? c.target ?? "Unknown account");
+
+abstract class Base extends HTMLElement {
+  protected root = this.attachShadow({ mode: "open" });
+  protected account: Account | null = null;
+  protected settings: Settings | null = null;
+  protected busy = false;
+  protected error = "";
+  protected notice = "";
+  private handle = "";
+  private starts = 0;
+
+  protected get metadata() {
+    return new URL(
+      this.getAttribute("client") ?? "/comments/client-metadata.json",
+      location.origin,
+    ).href;
+  }
+  protected get canModerate() {
+    return Boolean(
+      this.account &&
+        this.settings &&
+        this.account.did === this.settings.owner &&
+        this.account.canWrite(this.settings.overrideCollection) &&
+        this.account.canWrite(this.settings.decisionCollection),
+    );
+  }
+
+  protected abstract load(): Promise<void>;
+  protected abstract view(): Child[];
+
+  connectedCallback() {
+    void this.start();
+  }
+
+  protected async start() {
+    const start = ++this.starts;
+    try {
+      await this.load();
+    } catch (error) {
+      console.error("site-comments", error);
+      if (start !== this.starts) return;
+      this.error = "Comments could not be loaded. Try refreshing the page.";
+    }
+    this.render();
+  }
+
+  /** Run one action at a time, showing what went wrong if it fails. */
+  protected async run(action: () => Promise<void>) {
+    if (this.busy) return;
+    this.busy = true;
+    this.error = this.notice = "";
+    this.render();
+    try {
+      await action();
+    } catch (error) {
+      console.error("site-comments", error);
+      this.error = message(error);
+    }
+    this.busy = false;
+    this.render();
+  }
+
+  protected async decide(action: Decision["action"], target: string) {
+    const { overrideCollection, decisionCollection } = this.settings!;
+    const uri = await (action === "hide"
+      ? this.account!.create(overrideCollection, { action, subject: target })
+      : this.account!.create(decisionCollection, { action, target }));
+    await api("/decisions", uri);
+  }
+
+  protected button(label: string, action: () => Promise<void>, kind = "link") {
+    return h("button", { type: "button", class: kind, disabled: this.busy, onclick: () => void this.run(action) }, label);
+  }
+
+  protected signInForm(scope: () => string, label: string, before?: () => void) {
+    const input = h("input", {
+      name: "handle",
+      value: this.handle,
+      placeholder: "you.bsky.social",
+      autocomplete: "username",
+      autocapitalize: "none",
+      spellcheck: false,
+      required: true,
+      disabled: this.busy,
+      oninput: () => {
+        this.handle = input.value;
+      },
+    });
+    const form = h(
+      "form",
+      { class: "signin" },
+      h("label", {}, h("span", {}, "Your handle"), input),
+      h("button", { type: "submit", class: "primary", disabled: this.busy }, this.busy ? "Signing in…" : label),
+    );
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      const handle = input.value.trim().replace(/^@/, "");
+      before?.();
+      void this.run(async () => {
+        const auth = await import("./auth");
+        await auth.signIn(API, this.metadata, handle, scope());
+      });
+    };
+    return form;
+  }
+
+  protected body(c: Comment, extra: Child[], replyTo?: string) {
+    return h(
+      "article",
+      { class: "comment" },
+      h(
+        "header",
+        {},
+        h("a", { href: `https://bsky.app/profile/${c.did}`, rel: "nofollow ugc", class: "name" }, nameOf(c)),
+        c.did === this.settings?.owner && h("span", { class: "badge" }, "Author"),
+        h("time", { dateTime: c.created_at }, formatDate(c.created_at)),
+      ),
+      h("p", { class: "text" }, replyTo && h("span", { class: "to" }, `${replyTo} `), c.text),
+      extra.some(Boolean) && h("footer", {}, ...extra),
+    );
+  }
+
+  protected render() {
+    // Redrawing must not interrupt someone who is typing.
+    const typing = this.root.activeElement;
+    const field = typing instanceof HTMLTextAreaElement || typing instanceof HTMLInputElement;
+    this.root.replaceChildren(
+      h("style", {}, css),
+      ...(this.view().filter(Boolean) as Node[]),
+    );
+    if (field) {
+      const same = this.root.querySelector<HTMLTextAreaElement | HTMLInputElement>(typing.localName);
+      same?.focus({ preventScroll: true });
+      same?.setSelectionRange(typing.selectionStart, typing.selectionEnd);
+    }
+  }
+
+  protected messages() {
+    return h(
+      "div",
+      { role: "status" },
+      this.error && h("p", { class: "error" }, this.error),
+      this.notice && h("p", { class: "notice" }, this.notice),
+    );
+  }
+}
+
+class SiteComments extends Base {
+  private comments: Comment[] = [];
+  private waiting: Comment[] = [];
+  private pending = 0;
+  private open = false;
+  private replyTo: Comment | null = null;
+  private draft = "";
+  private subject = "";
+
+  static observedAttributes = ["subject"];
+
+  attributeChangedCallback() {
+    if (this.isConnected) void this.start();
+  }
+
+  protected async start() {
+    const canonical = document.querySelector<HTMLLinkElement>("link[rel=canonical]")?.href;
+    const subject =
+      this.getAttribute("subject") ?? canonical ?? location.origin + location.pathname;
+    if (subject === this.subject) return;
+    this.saveDraft();
+    Object.assign(this, { subject, draft: "", replyTo: null, comments: [], waiting: [], pending: 0 });
+    this.error = this.notice = "";
+    if (subject) await super.start();
+  }
+
+  private get thread() {
+    const link = document.querySelector<HTMLLinkElement>("link[rel='site.standard.document']");
+    return this.getAttribute("thread") ?? link?.getAttribute("href") ?? "";
+  }
+  private get draftKey() {
+    return `site-comments:draft:${this.subject}`;
+  }
+  private saveDraft() {
+    if (this.subject && this.draft.trim()) sessionStorage.setItem(this.draftKey, this.draft);
+  }
+
+  protected async load() {
+    const saved = sessionStorage.getItem(this.draftKey);
+    if (saved) {
+      sessionStorage.removeItem(this.draftKey);
+      this.draft = saved;
+    }
+    const restoring =
+      !this.account && localStorage.getItem(SIGNED_IN_KEY)
+        ? import("./auth").then((auth) => auth.restore(API, this.metadata))
+        : null;
+    await this.refresh();
+    if (location.hash === "#comments") requestAnimationFrame(() => this.scrollIntoView());
+    if (restoring) {
+      this.render();
+      this.account = await restoring;
+      if (this.canModerate) await this.refresh();
+    }
+  }
+
+  private async refresh() {
+    const { subject } = this;
+    const query = new URLSearchParams({ subject, thread: this.thread });
+    const { comments, pending, open, ...settings } = await api<
+      Settings & { comments: Comment[]; pending: number; open: boolean }
+    >(`/comments?${query}`);
+    // Someone flicking through photos may be on another one by now.
+    if (subject !== this.subject) return;
+    this.settings = settings;
+    this.comments = comments;
+    this.pending = pending;
+    this.open = open;
+    this.dispatchEvent(
+      new CustomEvent("commentschange", { bubbles: true, detail: { subject, count: comments.length } }),
+    );
+    if (this.canModerate) {
+      const queue = await api<{ pending: Comment[] }>("/queue");
+      this.waiting = queue.pending.filter((c) => c.subject === this.subject);
+    }
+  }
+
+  private async post() {
+    const { subject, thread, draft, replyTo } = this;
+    const text = draft.trim();
+    if (!text) return;
+    // The page may move on to another photo while this is being sent.
+    const here = () => this.subject === subject;
+    this.draft = "";
+    let uri: string;
+    try {
+      uri = await this.account!.create(this.settings!.collection, {
+        thread,
+        textContent: text,
+        ...(replyTo && { replyTo: replyTo.uri }),
+      });
+    } catch (error) {
+      if (here()) this.draft = draft;
+      else sessionStorage.setItem(`site-comments:draft:${subject}`, draft);
+      throw error;
+    }
+    if (here()) this.replyTo = null;
+    // From here the comment exists, so a problem must not look like a failed post.
+    try {
+      const { status } = await api<{ status: string }>("/comments", uri, subject);
+      if (!here()) return;
+      if (status === "pending") {
+        this.notice =
+          "Thanks! Your first comment here needs approving before it appears. After that, they appear straight away.";
+      } else if (status === "hidden") {
+        this.notice = "Saved to your account, but it won't be shown on this site.";
+      }
+      await this.refresh();
+    } catch (error) {
+      this.error = `Saved to your account, but it isn't showing here yet. ${message(error)}`;
+    }
+  }
+
+  private async deleteOwn(c: Comment) {
+    await this.account!.delete(c.uri);
+    await api("/comments", c.uri);
+    await this.refresh();
+  }
+
+  private async moderate(action: Decision["action"], target: string) {
+    await this.decide(action, target);
+    await this.refresh();
+  }
+
+  private comment(c: Comment, replyTo?: string) {
+    const mine = this.account?.did === c.did;
+    const moderate = this.canModerate && !mine;
+    return this.body(
+      c,
+      [
+        this.button("Reply", async () => {
+          this.replyTo = c;
+          requestAnimationFrame(() => this.root.querySelector("textarea")?.focus());
+        }),
+        mine && this.button("Delete", () => this.deleteOwn(c)),
+        moderate && this.button("Hide", () => this.moderate("hide", c.uri)),
+        moderate && this.button("Block", () => this.moderate("block", c.did)),
+      ],
+      replyTo,
+    );
+  }
+
+  /** Replies sit under the comment that started them, one level deep. */
+  private threads() {
+    const byUri = new Map(this.comments.map((c) => [c.uri, c]));
+    const rootOf = (c: Comment) => {
+      const seen = new Set<string>();
+      let current = c;
+      while (current.parent && byUri.has(current.parent) && !seen.has(current.uri)) {
+        seen.add(current.uri);
+        current = byUri.get(current.parent)!;
+      }
+      return seen.has(current.uri) ? c : current;
+    };
+    const replies = new Map<string, Comment[]>();
+    const roots: Comment[] = [];
+    for (const c of this.comments) {
+      const root = rootOf(c);
+      if (root === c) roots.push(c);
+      else replies.set(root.uri, [...(replies.get(root.uri) ?? []), c]);
+    }
+    return roots.map((root) =>
+      h(
+        "li",
+        {},
+        this.comment(root),
+        replies.has(root.uri) &&
+          h(
+            "ol",
+            {},
+            ...replies.get(root.uri)!.map((c) => {
+              const parent = byUri.get(c.parent!);
+              return h("li", {}, this.comment(c, parent && parent !== root ? nameOf(parent) : undefined));
+            }),
+          ),
+      ),
+    );
+  }
+
+  private composer() {
+    if (!this.settings) return null;
+    if (!this.open) return h("p", { class: "hint" }, "This page isn't open for comments yet.");
+    const { collection } = this.settings;
+    const area = h("textarea", {
+      value: this.draft,
+      maxLength: MAX_TEXT,
+      rows: 4,
+      placeholder: "Add a comment",
+      ariaLabel: "Your comment",
+      disabled: this.busy,
+      oninput: () => {
+        this.draft = area.value;
+      },
+    });
+    return h(
+      "div",
+      { class: "composer" },
+      this.replyTo &&
+        h(
+          "p",
+          { class: "replying" },
+          `Replying to ${nameOf(this.replyTo)} `,
+          this.button("Cancel", async () => {
+            this.replyTo = null;
+          }),
+        ),
+      area,
+      this.account
+        ? h(
+            "div",
+            { class: "row" },
+            this.button(this.busy ? "Posting…" : "Post comment", () => this.post(), "primary"),
+            this.button("Sign out", async () => {
+              await this.account!.signOut();
+              this.account = null;
+              this.waiting = [];
+            }),
+          )
+        : this.signInForm(
+            () => `atproto repo:${collection}?action=create&action=delete`,
+            "Sign in to comment",
+            () => this.saveDraft(),
+          ),
+      !this.account &&
+        h(
+          "p",
+          { class: "hint" },
+          "Sign in with Bluesky or any other atproto account. Your comment is public and stored in your own account, so you can delete it at any time.",
+        ),
+    );
+  }
+
+  protected view(): Child[] {
+    const count = this.comments.length;
+    return [
+      h("h2", {}, count ? `Comments (${count})` : "Comments"),
+      count > 0 && h("ol", {}, ...this.threads()),
+      this.canModerate && this.waiting.length > 0
+        ? h(
+            "section",
+            { class: "waiting" },
+            h("h3", {}, "Waiting for approval"),
+            ...this.waiting.map((c) =>
+              this.body(c, [
+                this.button("Approve person", () => this.moderate("trust", c.did)),
+                this.button("Hide", () => this.moderate("hide", c.uri)),
+                this.button("Block", () => this.moderate("block", c.did)),
+              ]),
+            ),
+          )
+        : this.pending > 0 &&
+          h("p", { class: "hint" }, `${this.pending} waiting for approval`),
+      this.messages(),
+      this.composer(),
+    ];
+  }
+}
+
+class SiteCommentsQueue extends Base {
+  private pending: Comment[] = [];
+  private decisions: Decision[] = [];
+  private connected = true;
+
+  protected async load() {
+    const auth = await import("./auth");
+    try {
+      this.account = await auth.finishSignIn(API, this.metadata);
+    } catch (error) {
+      console.error("site-comments", error);
+      this.error = "Sign-in didn't complete. Please try again.";
+    }
+    if (!this.account && localStorage.getItem(SIGNED_IN_KEY)) {
+      this.account = await auth.restore(API, this.metadata);
+    }
+    await this.refresh();
+  }
+
+  private async refresh() {
+    const { pending, decisions, connected, ...settings } = await api<
+      Settings & { pending: Comment[]; decisions: Decision[]; connected: boolean }
+    >("/queue");
+    Object.assign(this, { pending, decisions, connected, settings });
+  }
+
+  private async moderate(action: Decision["action"], target: string) {
+    await this.decide(action, target);
+    await this.refresh();
+  }
+
+  private async undo(decision: Decision) {
+    await this.account!.delete(decision.uri);
+    await api("/decisions", decision.uri);
+    await this.refresh();
+  }
+
+  protected view(): Child[] {
+    if (!this.settings) return [this.messages()];
+    if (!this.canModerate) {
+      const { collection, overrideCollection, decisionCollection } = this.settings;
+      const write = "?action=create&action=delete";
+      return [
+        h("h2", {}, "Moderate comments"),
+        h("p", { class: "hint" }, "This page is for the site owner."),
+        this.messages(),
+        this.signInForm(
+          () =>
+            ["atproto", ...[collection, overrideCollection, decisionCollection].map((c) => `repo:${c}${write}`)].join(" "),
+          "Sign in",
+        ),
+      ];
+    }
+    const labels = { trust: "Approved", block: "Blocked", hide: "Hidden" };
+    return [
+      h("h2", {}, "Waiting for approval"),
+      this.messages(),
+      this.pending.length === 0 && h("p", { class: "hint" }, "Nothing is waiting."),
+      ...this.pending.map((c) =>
+        this.body(c, [
+          h("a", { href: `${c.subject}#comments`, class: "page" }, new URL(c.subject).pathname),
+          this.button("Approve person", () => this.moderate("trust", c.did)),
+          this.button("Hide", () => this.moderate("hide", c.uri)),
+          this.button("Block", () => this.moderate("block", c.did)),
+        ]),
+      ),
+      !this.connected &&
+        h(
+          "section",
+          {},
+          h("h2", {}, "Album and photo records"),
+          h(
+            "p",
+            { class: "hint" },
+            "Albums and photos need standard.site records in your account, so that other apps can find them and their comments. Allow this site to write those records, and nothing else.",
+          ),
+          h("a", { href: `${API}/connect`, class: "page" }, "Connect your account"),
+        ),
+      this.decisions.length > 0 && h("h2", {}, "Decisions"),
+      this.decisions.length > 0 &&
+        h(
+          "ul",
+          { class: "decisions" },
+          ...this.decisions.map((d) =>
+            h(
+              "li",
+              {},
+              h(
+                "span",
+                {},
+                h("b", {}, labels[d.action]),
+                ` ${nameOf(d)}`,
+                d.action === "hide" && d.text && h("q", {}, d.text.slice(0, 80)),
+              ),
+              this.button("Undo", () => this.undo(d)),
+            ),
+          ),
+        ),
+    ];
+  }
+}
+
+customElements.define("site-comments", SiteComments);
+customElements.define("site-comments-queue", SiteCommentsQueue);

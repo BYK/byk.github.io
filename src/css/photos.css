@@ -135,3 +135,90 @@
   font-size: 12px;
   color: rgb(255 255 255 / 65%);
 }
+
+.viewer [data-comments-toggle] {
+  top: 4px;
+  right: 120px;
+}
+
+.viewer [data-comments-toggle][aria-expanded="true"] {
+  color: var(--color-pacamara-dark);
+  background: var(--color-pacamara-accent);
+}
+
+.viewer [data-count] {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  color: var(--color-pacamara-dark);
+  background: var(--color-pacamara-accent);
+}
+
+.viewer [data-count]:empty {
+  display: none;
+}
+
+.viewer [aria-expanded="true"] [data-count] {
+  background: #fff;
+}
+
+/* On a phone the comments take the lower part of the screen and the photo keeps the rest. */
+.viewer [data-comments] {
+  position: absolute;
+  inset: 40dvh 0 0;
+  padding: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  background: color-mix(in srgb, #fff 6%, var(--color-pacamara-dark));
+}
+
+.viewer.with-comments > div {
+  visibility: hidden;
+}
+
+.viewer.with-comments img {
+  inset-block: 56px auto;
+  height: calc(40dvh - 64px);
+}
+
+.viewer.with-comments :is([data-prev], [data-next]) {
+  top: calc(20dvh + 4px);
+}
+
+@media (min-width: 768px) {
+  .viewer.with-comments {
+    --panel: min(400px, 45vw);
+  }
+
+  .viewer [data-comments] {
+    inset: 56px 0 0 auto;
+    width: var(--panel);
+    padding: 24px;
+  }
+
+  .viewer.with-comments > div {
+    visibility: visible;
+    right: calc(var(--panel) + 16px);
+  }
+
+  .viewer.with-comments img {
+    width: calc(100% - var(--panel));
+    height: calc(100% - 140px);
+  }
+
+  .viewer.with-comments [data-prev],
+  .viewer.with-comments [data-next] {
+    top: calc(50% - 24px);
+  }
+
+  .viewer.with-comments [data-next] {
+    right: calc(var(--panel) + 8px);
+  }
+}
