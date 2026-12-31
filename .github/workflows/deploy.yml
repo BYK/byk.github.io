@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     # Holds BSKY_APP_PASSWORD and LOOPS_API_KEY, for master only.
     environment:
-      name: publish
+      name: production
     steps:
       - name: Checkout your repository using git
         uses: actions/checkout@v7
