@@ -57,7 +57,7 @@ async function clientKey(env: Env): Promise<JsonWebKey & { kid: string }> {
   const kept = await read<JsonWebKey & { kid: string }>(env, "key");
   if (kept) return kept;
   await env.DB.prepare("INSERT OR IGNORE INTO oauth (key, value) VALUES ('key', ?)")
-    .bind(JSON.stringify({ ...(await newKey()), kid: random() }))
+    .bind(JSON.stringify({ ...(await newKey("ES256")), kid: random() }))
     .run();
   return (await read(env, "key"))!;
 }
@@ -164,7 +164,7 @@ export async function startConnecting(env: Env, origin: string): Promise<Respons
     redirect: `${origin}/oauth/callback`,
     pds,
     verifier: random(),
-    dpop: await newKey(),
+    dpop: await newKey("ES256"),
     at: Date.now(),
   };
   const res = await ask(env, flow, server.pushed_authorization_request_endpoint, {

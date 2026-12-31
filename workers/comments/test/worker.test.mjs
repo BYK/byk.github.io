@@ -26,13 +26,13 @@ let mf, net;
 
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 function newKeys(alg = "Ed25519") {
-  const { publicKey, privateKey } = alg === "ES256" ? generateKeyPairSync("ec", { namedCurve: "P-256" }) : generateKeyPairSync("ed25519");
+  const [curve, hash] = { ES256: ["P-256", "sha256"], ES384: ["P-384", "sha384"] }[alg] ?? [];
+  const { publicKey, privateKey } = curve ? generateKeyPairSync("ec", { namedCurve: curve }) : generateKeyPairSync("ed25519");
   return {
     jwk: publicKey.export({ format: "jwk" }),
     sign(header, claims) {
       const body = `${b64({ alg, ...header })}.${b64(claims)}`;
-      const hash = alg === "ES256" ? "sha256" : null;
-      return `${body}.${signWith(hash, Buffer.from(body), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+      return `${body}.${signWith(hash ?? null, Buffer.from(body), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
     },
   };
 }
@@ -862,7 +862,10 @@ test("a proof from the browser confirms at once, and works once", async () => {
   await call("/decisions", decide("trust", body.session.person));
   assert.equal((await guest(good)).body.status, "pending", "a second time");
   assert.equal((await guest(await proof("ann@mail.example"))).body.status, "shown");
-  assert.equal((await guest(await proof("ann@mail.example", { holder: newKeys("ES256") }))).body.status, "shown");
+  // Chrome and providers choose their own algorithms.
+  for (const alg of ["ES256", "ES384"]) {
+    assert.equal((await guest(await proof("ann@mail.example", { holder: newKeys(alg) }))).body.status, "shown", alg);
+  }
 });
 
 test("a proof with anything wrong confirms nothing", async () => {
@@ -891,9 +894,8 @@ test("a proof with anything wrong confirms nothing", async () => {
 });
 
 /** Sign in to an email provider the way widget/email.ts does. */
-async function provider(email, account) {
-  const holder = newKeys("ES256");
-  const start = await browse(`/email/start?${new URLSearchParams({ address: email, key: `${holder.jwk.x}.${holder.jwk.y}` })}`);
+async function provider(email, account, holder = newKeys("ES384")) {
+  const start = await browse(`/email/start?${new URLSearchParams({ address: email, key: JSON.stringify(holder.jwk) })}`);
   if (start.status !== 303) return start.status;
   const target = new URL(start.headers.get("location"));
   net.flow = target.searchParams;
@@ -902,6 +904,7 @@ async function provider(email, account) {
   const answer = new URLSearchParams(new URL(end.headers.get("location")).hash.slice(1));
   if (answer.has("email-error")) return answer.get("email-error");
   const token = answer.get("email-proof");
+  assert.equal(JSON.parse(Buffer.from(token.split(".")[0], "base64url")).alg, "ES384");
   const { nonce } = await (await browse("/email/nonce")).json();
   const sd_hash = createHash("sha256").update(`${token}~`).digest("base64url");
   const kb = holder.sign({ typ: "kb+jwt" }, { aud: "https://byk.im", iat: Math.floor(Date.now() / 1000), nonce, sd_hash });
@@ -930,9 +933,12 @@ test("Google and Microsoft vouch only for addresses that are theirs to vouch for
     ["ann@outlook.com", ms("t1"), "unsure"],
     ["ann@corp.example", ms("t1", { iss: "https://evil.example", xms_edov: true }), "failed"],
     ["ann@evil.example", {}, 400],
+    // What we vouch for ourselves has to use the algorithm that we chose.
+    ["ann@gmail.com", { email_verified: true }, 400, newKeys("ES256")],
+    ["ann@gmail.com", { email_verified: true }, 400, { jwk: { ...newKeys("ES384").jwk, y: "AAAA" } }],
   ];
-  for (const [email, account, expected] of cases) {
-    assert.equal(await provider(email, account), expected, JSON.stringify([email, account]));
+  for (const [email, account, expected, holder] of cases) {
+    assert.equal(await provider(email, account, holder), expected, JSON.stringify([email, account]));
   }
   assert.equal((await guest({ email: "ann@work.example" })).body.confirm, "google");
   assert.equal(net.emails.length, 0);

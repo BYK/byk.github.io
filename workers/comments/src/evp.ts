@@ -10,7 +10,7 @@
  */
 import { getJson } from "./atproto";
 import type { Env } from "./common";
-import { decode, newKey, publicPart, random, sha256, sign, verify } from "./jwt";
+import { decode, newKey, OURS, publicPart, random, sha256, sign, verify } from "./jwt";
 import { issue, use } from "./tokens";
 
 const MAX_AGE = 10 * 60;
@@ -42,11 +42,13 @@ const recent = (iat: unknown) => {
 };
 
 async function ownKey(env: Env): Promise<JsonWebKey> {
-  const read = () => env.DB.prepare("SELECT value FROM oauth WHERE key = 'issuer'").first<string>("value");
+  // One for each algorithm, so that changing it makes a new key.
+  const name = `issuer-${OURS}`;
+  const read = () => env.DB.prepare("SELECT value FROM oauth WHERE key = ?").bind(name).first<string>("value");
   let kept = await read();
   if (!kept) {
-    await env.DB.prepare("INSERT OR IGNORE INTO oauth (key, value) VALUES ('issuer', ?)")
-      .bind(JSON.stringify(await newKey()))
+    await env.DB.prepare("INSERT OR IGNORE INTO oauth (key, value) VALUES (?, ?)")
+      .bind(name, JSON.stringify(await newKey(OURS)))
       .run();
     kept = await read();
   }

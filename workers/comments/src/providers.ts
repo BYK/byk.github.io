@@ -5,7 +5,7 @@
  */
 import { Refused, type Env } from "./common";
 import { domainOf, lookup, readEmail, vouch } from "./evp";
-import { decode, random, sha256 } from "./jwt";
+import { decode, OURS, publicPart, random, readKey, sha256 } from "./jwt";
 import { issue, use } from "./tokens";
 
 type Method = "google" | "microsoft" | "email";
@@ -83,11 +83,17 @@ interface Flow {
 
 export async function startCheck(env: Env, params: URLSearchParams): Promise<Response> {
   const email = readEmail(params.get("address"));
-  const [x, y] = (params.get("key") ?? "").split(".");
-  if (!email || ![x, y].every((part) => /^[\w-]{43}$/.test(part ?? ""))) throw new Refused("That link is incomplete.");
+  let key: JsonWebKey;
+  try {
+    key = publicPart(JSON.parse(params.get("key") ?? ""));
+    await readKey(key, OURS);
+  } catch {
+    throw new Refused("That link is incomplete.");
+  }
+  if (!email) throw new Refused("That link is incomplete.");
   const provider = await methodFor(env, email);
   if (!provider || provider === "email") throw new Refused("There is no sign-in for that address.");
-  const flow: Flow = { provider, email, key: { kty: "EC", crv: "P-256", x, y }, verifier: random(), nonce: random() };
+  const flow: Flow = { provider, email, key, verifier: random(), nonce: random() };
   const state = await issue(env, "flow", JSON.stringify(flow));
   const { authorize, client } = PROVIDERS[provider];
   const query = new URLSearchParams({
