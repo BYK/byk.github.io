@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "byk-stats",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  // Sentry needs AsyncLocalStorage.
+  "compatibility_flags": ["nodejs_compat"],
+  // Only the one path that the browser SDK makes from sentryDsn with `tunnel: true`. It changes
+  // with the DSN, and the tests check that it is right.
+  "routes": [{ "pattern": "byk.im/dvtyhh", "zone_name": "byk.im" }],
+  "observability": { "enabled": true },
+}

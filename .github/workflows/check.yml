@@ -25,6 +25,9 @@ jobs:
         run: pnpm install --frozen-lockfile && pnpm build
       - name: Test the photos Worker
         run: node --test workers/photos/worker.test.mjs
+      - name: Test the stats Worker
+        working-directory: workers/stats
+        run: pnpm install --frozen-lockfile && pnpm test
       - name: Check and test the comments Worker
         working-directory: workers/comments
         run: pnpm install --frozen-lockfile && pnpm run check && pnpm test

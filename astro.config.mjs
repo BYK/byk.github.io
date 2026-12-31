@@ -27,6 +27,10 @@ export default defineConfig({
     assetsPrefix: "https://byk.im/",
   },
   vite: {
+    // Leaves the logging that Sentry only needs for debugging itself out of the bundle.
+    define: { __SENTRY_DEBUG__: false },
+    // Lets Sentry show the original code in errors. The repository is public anyway.
+    build: { sourcemap: true },
     plugins: [tailwindcss()],
   },
 });

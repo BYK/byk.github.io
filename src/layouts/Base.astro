@@ -46,6 +46,7 @@ const postSlug = postData?.data?.slug;
 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    {process.env.GITHUB_SHA && <meta name="sentry-release" content={process.env.GITHUB_SHA} />}
     {config.chromeTrialToken && <meta http-equiv="origin-trial" content={config.chromeTrialToken} />}
     <meta name="view-transition" content="same-origin" />
     <link rel="alternate" type="application/rss+xml" title="Read at BYK's" href={new URL("rss.xml", Astro.site)} />
@@ -68,3 +69,7 @@ const postSlug = postData?.data?.slug;
     <Footer />
 </body>
 </html>
+
+<script>
+  import "../scripts/analytics";
+</script>
