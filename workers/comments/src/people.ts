@@ -11,7 +11,7 @@ import { checkProof, readEmail } from "./evp";
 import { random } from "./jwt";
 import { readQuote } from "./margin";
 import { threadPage } from "./pages";
-import { canEmail, methodFor } from "./providers";
+import { methodFor } from "./providers";
 import { bearer, issue, look, use } from "./tokens";
 
 const DAY = 24 * 60 * 60_000;
@@ -23,6 +23,7 @@ const MAX_UNCONFIRMED = 100;
 /** The same mail quota also serves other things, and strangers choose who we write to. */
 const MAX_EMAILS_PER_DAY = 50;
 const FORGET_AFTER = 90 * DAY;
+const EXPIRED = "This link has expired. Comment or sign up again to get a new one.";
 
 interface Person {
   id: string;
@@ -61,38 +62,49 @@ const startSession = async (env: Env, { id, email }: Person) => ({
   email,
 });
 
-/** Email a link that confirms the address. True if one is on its way, or was sent in the last day. */
-async function sendLink(env: Env, person: Person, page: string): Promise<boolean> {
-  if (!canEmail(env) || person.muted) return false;
+async function loops(env: Env, path: string, init: RequestInit = {}): Promise<any> {
+  const res = await fetch(`https://app.loops.so/api/v1/${path}`, {
+    ...init,
+    headers: { authorization: `Bearer ${env.LOOPS_API_KEY}`, "content-type": "application/json" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`Loops: HTTP ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+/**
+ * Email a link that confirms the address. True if one is on its way, or was sent in the last day.
+ * `again` sends another even then.
+ */
+async function sendLink(env: Env, person: Person, template: string | undefined, variables = {}, again = false) {
+  if (!env.LOOPS_API_KEY || !template || person.muted) return false;
   const since = Date.now() - DAY;
   const { sent } = (await env.DB.prepare("SELECT COUNT(*) AS sent FROM people WHERE emailed_at > ?")
     .bind(since)
     .first<{ sent: number }>())!;
   if (sent >= MAX_EMAILS_PER_DAY) return false;
   const turn = await env.DB.prepare("UPDATE people SET emailed_at = ?1 WHERE id = ?2 AND emailed_at <= ?3")
-    .bind(Date.now(), person.id, since)
+    .bind(Date.now(), person.id, again ? Date.now() : since)
     .run();
   if (!turn.meta.changes) return true;
   const token = await issue(env, "link", person.id);
-  // Nothing the commenter wrote goes in, or this would be a way to send people messages.
-  const res = await fetch("https://app.loops.so/api/v1/transactional", {
-    method: "POST",
-    headers: { authorization: `Bearer ${env.LOOPS_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      email: person.email,
-      transactionalId: env.LOOPS_TEMPLATE,
-      addToAudience: false,
-      dataVariables: { page, link: `${env.MODERATION_URL}#email-link=${token}` },
-    }),
-    signal: AbortSignal.timeout(10_000),
-  }).catch((error) => error as Error);
-  if (res instanceof Error || !res.ok) {
-    console.error("email", res instanceof Error ? res : `HTTP ${res.status} ${await res.text()}`);
+  // Nothing that a stranger wrote goes in, or this would be a way to send people messages.
+  const dataVariables = { ...variables, link: `${env.MODERATION_URL}#email-link=${token}` };
+  try {
+    await loops(env, "transactional", {
+      method: "POST",
+      body: JSON.stringify({ email: person.email, transactionalId: template, addToAudience: false, dataVariables }),
+    });
+    return true;
+  } catch (error) {
+    console.error("email", error);
     await env.DB.prepare("UPDATE people SET emailed_at = 0 WHERE id = ?").bind(person.id).run();
     return false;
   }
-  return true;
 }
+
+const sendCommentLink = (env: Env, person: Person, page: string) =>
+  sendLink(env, person, env.LOOPS_TEMPLATE, { page });
 
 interface Posted {
   status: string;
@@ -167,33 +179,51 @@ export async function postAsGuest(env: Env, request: Request, body: any): Promis
       ...(!person.confirmed && {
         confirm,
         receipt: await issue(env, "receipt", uri),
-        emailed: confirm === "email" && (await sendLink(env, person, subject)),
+        emailed: confirm === "email" && (await sendCommentLink(env, person, subject)),
       }),
     },
   };
 }
 
-/**
- * Sign somebody up for emails about new posts. They have confirmed their address here, so Loops
- * doesn't have to ask them again. False if Loops still wants to.
- */
-export async function subscribe(env: Env, request: Request, body: any): Promise<boolean> {
-  const { email } = await mustBeSignedIn(env, request);
+/** Where we keep that an unconfirmed address was used to sign up for emails about new posts. */
+const wish = (person: Person) => `sign-up:${person.id}`;
+
+/** Add a confirmed address to the list. False if Loops wants to confirm it as well. */
+async function subscribe(env: Env, email: string, source: string): Promise<boolean> {
   if (!env.LOOPS_API_KEY) return false;
-  const loops = async (path: string, init: RequestInit) => {
-    const res = await fetch(`https://app.loops.so/api/v1/contacts/${path}`, {
-      ...init,
-      headers: { authorization: `Bearer ${env.LOOPS_API_KEY}`, "content-type": "application/json" },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) throw new Error(`Loops: HTTP ${res.status} ${await res.text()}`);
-    return (await res.json()) as any;
-  };
-  const source = typeof body.source === "string" && body.source ? body.source.slice(0, 200) : "comments";
-  await loops("update", { method: "PUT", body: JSON.stringify({ email, subscribed: true, source }) });
-  // An earlier sign-up from the form may still be waiting for its own confirmation.
-  const [contact] = await loops(`find?${new URLSearchParams({ email })}`, {});
+  await loops(env, "contacts/update", { method: "PUT", body: JSON.stringify({ email, subscribed: true, source }) });
+  // An earlier sign-up from Loops's own form may still be waiting for its link.
+  const [contact] = await loops(env, `contacts/find?${new URLSearchParams({ email })}`);
   return contact?.subscribed === true && !["pending", "rejected"].includes(contact.optInStatus);
+}
+
+/**
+ * Sign up for emails about new posts. A confirmed address is added at once, and any other gets a link
+ * that also confirms its comments. If neither is possible, the page falls back to Loops's own form.
+ */
+export async function signUp(env: Env, request: Request, body: any) {
+  const email = readEmail(body.email);
+  if (!email) throw new Refused("Please enter your email address.");
+  const source = typeof body.source === "string" && body.source ? body.source.slice(0, 200) : "comments";
+  if ((await signedIn(env, request))?.email === email) {
+    return { subscribed: await subscribe(env, email, source), emailed: false };
+  }
+  const person = await personFor(env, email, 0);
+  if (person.muted) throw new Refused("The owner of that address asked us not to use it.", 403);
+  const asked = (await look(env, "wish", wish(person))) !== null;
+  await issue(env, "wish", source, wish(person));
+  // They may have had a link for a comment today, but this is for something else.
+  const emailed = await sendLink(env, person, env.LOOPS_SIGNUP_TEMPLATE, {}, !asked);
+  if (!emailed) await use(env, "wish", wish(person));
+  return { subscribed: false, emailed };
+}
+
+/** What a link from an email is for, so that the page can ask the right question. */
+export async function aboutLink(env: Env, body: any) {
+  const person = await personById(env, await look(env, "link", body.link));
+  if (!person) throw new Refused(EXPIRED);
+  const comment = await env.DB.prepare("SELECT 1 FROM comments WHERE did = ? LIMIT 1").bind(person.id).first();
+  return { comments: comment !== null, signUp: (await look(env, "wish", wish(person))) !== null };
 }
 
 /** For people who would rather have an email than sign in to their provider. */
@@ -202,18 +232,19 @@ export async function emailInstead(env: Env, body: any) {
     .bind(await look(env, "receipt", body.receipt))
     .first<{ did: string; subject: string }>();
   const person = comment && (await personById(env, comment.did));
-  return { emailed: Boolean(person && !person.confirmed && (await sendLink(env, person, comment.subject))) };
+  return { emailed: Boolean(person && !person.confirmed && (await sendCommentLink(env, person, comment.subject))) };
 }
 
 /**
  * Someone has confirmed their address, with a proof or the link from an email. They get a session
  * and the comments they posted from this browser. Any others that used the address are listed.
+ * With `signUp` they also said yes to emails about new posts, if somebody had asked for those.
  */
 export async function confirmEmail(env: Env, body: any) {
   const email = body.link
     ? ((await personById(env, await use(env, "link", body.link)))?.email ?? null)
     : await checkProof(env, body.proof, body.nonce);
-  if (!email) throw new Refused("This confirmation has expired. Post a comment to get a new one.");
+  if (!email) throw new Refused(EXPIRED);
   const [person, stranger] = [await personFor(env, email, 1), await personFor(env, email, 0)];
   // Confirming it shows that they want it to work again.
   await env.DB.prepare("UPDATE people SET muted = 0 WHERE email = ?").bind(email).run();
@@ -226,7 +257,17 @@ export async function confirmEmail(env: Env, body: any) {
   )
     .bind(stranger.id)
     .all();
-  return { session: await startSession(env, person), others: results };
+  let subscribed: boolean | undefined;
+  if (body.link) {
+    const source = await use(env, "wish", wish(stranger));
+    if (body.signUp === true && source !== null) {
+      subscribed = await subscribe(env, email, source).catch((error) => {
+        console.error("sign-up", error);
+        return false;
+      });
+    }
+  }
+  return { session: await startSession(env, person), others: results, subscribed };
 }
 
 const move = (env: Env, from: Person, to: Person, uri: string) =>
@@ -247,7 +288,8 @@ export async function claim(env: Env, request: Request, body: any) {
 /** "This wasn't me", from an email. */
 export async function refuse(env: Env, body: any) {
   const person = await personById(env, await use(env, "link", body.link));
-  if (!person) throw new Refused("This link has expired.");
+  if (!person) throw new Refused(EXPIRED);
+  await use(env, "wish", wish(person));
   await env.DB.batch([
     env.DB.prepare("DELETE FROM comments WHERE did = ?").bind(person.id),
     env.DB.prepare("UPDATE people SET muted = 1 WHERE id = ?").bind(person.id),

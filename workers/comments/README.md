@@ -58,17 +58,22 @@ Each way works once it is set up, and is left out until then:
   `xms_edov` too, in the app manifest, or Microsoft 365 addresses get a link instead. Then set the
   secrets `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
 - **Email**: in Loops, publish a transactional email with the data variables `link` and `page`. Put its
-  id in `LOOPS_TEMPLATE` in `wrangler.jsonc`, and an API key in the secret `LOOPS_API_KEY`. At most 50 are sent
-  a day, and one per address.
+  id in `LOOPS_TEMPLATE` in `wrangler.jsonc`, and an API key in the secret `LOOPS_API_KEY`. For sign-ups,
+  publish another with only `link`, and put its id in `LOOPS_SIGNUP_TEMPLATE`. At most 50 are sent a day,
+  and an address gets one a day, or two if one of them is for signing up.
 - **Chrome**: join the Email Verification
   [origin trial](https://developer.chrome.com/origintrials/) for `https://byk.im`, and put the token in
   `chromeTrialToken` in `src/config.mjs` at the top of the repository.
 
 The browser remembers the address, and the site's email sign-up form shares it (`getEmail` and
 `setEmail` in `widget/email.ts`), so nobody types it twice. A remembered address proves nothing, so
-the comment still needs confirming. Somebody who has confirmed theirs can sign up for emails without a
-second link (`subscribe` in `src/people.ts`). The link that Loops sends for a sign-up can't confirm
-comments, because Loops doesn't tell the site which browser it was opened in.
+the comment still needs confirming.
+
+Signing up for emails goes through this Worker too (`signUp` in `src/people.ts`), so confirming once is
+enough for both. Somebody who already confirmed is added to Loops at once. Anybody else gets a link
+that covers the sign-up and their comments, and the page it opens asks before signing them up.
+If the Worker can't send that link, the form posts to Loops, which sends its own. That one can't
+confirm comments, because Loops doesn't tell the site which browser it was opened in.
 
 Unconfirmed comments that aren't approved within 90 days are deleted, and so are addresses that are
 no longer in use.

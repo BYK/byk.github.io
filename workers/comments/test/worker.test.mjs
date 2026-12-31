@@ -72,6 +72,7 @@ async function network(request) {
   }
   if (url.hostname === "app.loops.so") {
     assert.equal(request.headers.get("authorization"), "Bearer loops");
+    if (net.loopsDown) return new Response("down", { status: 503 });
     if (url.pathname === "/api/v1/contacts/update") {
       assert.equal(request.method, "PUT");
       const contact = await request.json();
@@ -234,6 +235,7 @@ before(async () => {
       GRAVATAR_URL: "https://gravatar.example",
       LOOPS_API_KEY: "loops",
       LOOPS_TEMPLATE: "template",
+      LOOPS_SIGNUP_TEMPLATE: "signup-template",
       GOOGLE_CLIENT_ID: "id",
       GOOGLE_CLIENT_SECRET: "shh",
       MICROSOFT_CLIENT_ID: "id",
@@ -918,16 +920,60 @@ async function provider(email, account, holder = newKeys("ES384")) {
   return (await send("/email/confirm", { proof: `${token}~${kb}`, nonce })).body.session?.email;
 }
 
+const signUp = (email, token) => send("/email/signup", { email, source: "/posts/a" }, token);
+
 test("a confirmed address can sign up for emails without confirming again", async () => {
   delegate("mail.example");
-  const signUp = (token) => send("/email/subscribe", { email: "eve@mail.example", source: "/posts/a" }, token);
-  assert.equal((await signUp()).status, 401);
-  assert.deepEqual(net.contacts, {});
   const { session } = (await send("/email/confirm", await proof("ann@mail.example"))).body;
-  assert.deepEqual((await signUp(session.token)).body, { subscribed: true });
+  assert.deepEqual((await signUp("ann@mail.example", session.token)).body, { subscribed: true, emailed: false });
   assert.deepEqual(net.contacts, { "ann@mail.example": { optInStatus: null, email: "ann@mail.example", subscribed: true, source: "/posts/a" } });
   net.contacts["ann@mail.example"].optInStatus = "pending";
-  assert.deepEqual((await signUp(session.token)).body, { subscribed: false });
+  assert.deepEqual((await signUp("ann@mail.example", session.token)).body, { subscribed: false, emailed: false });
+  // Being Ann doesn't help with somebody else's address.
+  assert.deepEqual((await signUp("eve@mail.example", session.token)).body, { subscribed: false, emailed: true });
+  assert.equal(net.contacts["eve@mail.example"], undefined);
+});
+
+test("one link confirms a sign-up and comments", async () => {
+  assert.deepEqual((await signUp("ann@mail.example")).body, { subscribed: false, emailed: true });
+  assert.equal(net.emails[0].transactionalId, "signup-template");
+  assert.deepEqual(Object.keys(net.emails[0].dataVariables), ["link"]);
+  const link = linkIn(net.emails[0]);
+  assert.deepEqual((await send("/email/about", { link })).body, { comments: false, signUp: true });
+  // The same link does for a comment, so there is no second email.
+  const mine = (await guest()).body;
+  assert.equal(mine.emailed, true);
+  await signUp("ann@mail.example");
+  assert.equal(net.emails.length, 1);
+  assert.deepEqual((await send("/email/about", { link })).body, { comments: true, signUp: true });
+  assert.deepEqual(net.contacts, {});
+  const { body } = await send("/email/confirm", { link, signUp: true, receipts: [mine.receipt] });
+  assert.deepEqual([body.subscribed, body.others, body.session.email], [true, [], "ann@mail.example"]);
+  assert.equal(net.contacts["ann@mail.example"].source, "/posts/a");
+  assert.equal((await send("/email/about", { link })).status, 400);
+});
+
+test("nobody is signed up unless they say so", async () => {
+  // Somebody else can type the address, so the link has to ask.
+  await guest();
+  await signUp("ann@mail.example");
+  const [first, second] = net.emails.map(linkIn);
+  assert.deepEqual((await send("/email/about", { link: first })).body, { comments: true, signUp: true });
+  assert.equal((await send("/email/confirm", { link: first, signUp: false })).body.subscribed, undefined);
+  assert.equal((await send("/email/confirm", { link: second, signUp: true })).body.subscribed, undefined);
+  assert.deepEqual(net.contacts, {});
+
+  await signUp("bob@mail.example");
+  assert.equal((await send("/email/refuse", { link: linkIn(net.emails[2]) })).status, 200);
+  assert.equal((await signUp("bob@mail.example")).status, 403);
+  assert.equal(net.emails.length, 3);
+});
+
+test("Loops's own form takes over when we can't send a link", async () => {
+  net.loopsDown = true;
+  assert.deepEqual((await signUp("ann@mail.example")).body, { subscribed: false, emailed: false });
+  net.loopsDown = false;
+  assert.deepEqual((await signUp("ann@mail.example")).body, { subscribed: false, emailed: true });
 });
 
 test("Google and Microsoft vouch only for addresses that are theirs to vouch for", async () => {

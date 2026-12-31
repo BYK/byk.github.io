@@ -111,6 +111,9 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
   const roots = () =>
     document.querySelectorAll<HTMLElement>("[data-subscribe]");
 
+  /** The owner of the address doesn't want it used here. */
+  class Refused extends Error {}
+
   async function comments<T>(
     form: HTMLFormElement,
     path: string,
@@ -125,39 +128,45 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
       },
       body: body && JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.json();
+    const answer = await response.json();
+    if (response.status === 403) throw new Refused(answer.error);
+    if (!response.ok) throw new Error(answer.error);
+    return answer;
   }
 
-  // Sign up an address that has been confirmed for comments, or that Chrome has
-  // just confirmed. False if it needs the usual link.
-  async function subscribeConfirmed(form: HTMLFormElement, data: FormData) {
-    const email = String(data.get("email")).trim().toLowerCase();
+  // Sign up through the comments server, so that one confirmation covers both.
+  // Null if it can't, and then Loops's own form does it.
+  async function signUp(form: HTMLFormElement, data: FormData) {
+    const email = String(data.get("email"));
+    const same = () =>
+      mail.getGuest()?.email === email.trim().toLowerCase() && mail.getGuest();
     try {
-      let guest = mail.getGuest();
       const proof = data.get("proof");
-      if (proof && guest?.email !== email) {
+      if (proof && !same()) {
         const nonce = form.querySelector<HTMLInputElement>("[name=proof]")!
           .nonce;
-        ({ session: guest } = await comments<{ session: mail.Guest }>(
-          form,
-          "confirm",
-          { proof, nonce, receipts: mail.getReceipts() },
-        ));
-        mail.setGuest(guest);
+        const receipts = mail.getReceipts();
+        await comments<{ session: mail.Guest }>(form, "confirm", {
+          proof,
+          nonce,
+          receipts,
+        }).then(
+          ({ session }) => mail.setGuest(session),
+          (error) => console.error("subscribe", error),
+        );
       }
-      if (guest?.email !== email) return false;
-      const source = data.get("source");
-      const answer = await comments<{ subscribed: boolean }>(
+      const guest = same();
+      const answer = await comments<{ subscribed: boolean; emailed: boolean }>(
         form,
-        "subscribe",
-        { source },
-        guest.token,
+        "signup",
+        { email, source: data.get("source") },
+        guest ? guest.token : undefined,
       );
-      return answer.subscribed;
+      return answer.subscribed || answer.emailed ? answer : null;
     } catch (error) {
+      if (error instanceof Refused) throw error;
       console.error("subscribe", error);
-      return false;
+      return null;
     }
   }
 
@@ -213,8 +222,11 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
     button.disabled = true;
     show(root, false, "");
     try {
-      if (await subscribeConfirmed(form, data)) {
-        signedUp(root, email, `Signed up as ${email}.`);
+      const answer = await signUp(form, data);
+      const checkInbox = `Almost there. Check ${email} for a link to confirm.`;
+      if (answer) {
+        const done = `Signed up as ${email}.`;
+        signedUp(root, email, answer.subscribed ? done : checkInbox);
         button.disabled = false;
         return;
       }
@@ -227,11 +239,7 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
         body: new URLSearchParams(data as any),
       });
       if (response.ok) {
-        signedUp(
-          root,
-          email,
-          `Almost there. Check ${email} for a link to confirm.`,
-        );
+        signedUp(root, email, checkInbox);
       } else if (response.status === 429) {
         show(root, false, "Too many tries. Please wait a minute and retry.");
       } else {
@@ -241,10 +249,18 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
           "That didn't work. Please check the address and try again.",
         );
       }
-    } catch {
-      show(root, false, "Couldn't reach the server. Please try again.");
+    } catch (error) {
+      if (error instanceof Refused) show(root, false, error.message);
+      else show(root, false, "Couldn't reach the server. Please try again.");
     }
     button.disabled = false;
+  });
+
+  // They opened the link from the email, maybe in another browser.
+  document.addEventListener("subscribed", (event) => {
+    const email = (event as CustomEvent<string>).detail;
+    localStorage.setItem(KEY, email);
+    roots().forEach((root) => show(root, true, `Signed up as ${email}.`));
   });
 
   document.addEventListener("click", (event) => {
