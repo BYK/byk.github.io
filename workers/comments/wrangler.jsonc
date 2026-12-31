@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "byk-comments",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-08-01",
+  // The widget (public/) is served from here, so every site uses one script tag.
+  "assets": { "directory": "./public" },
+  "routes": [{ "pattern": "comments.byk.im", "custom_domain": true }],
+  "triggers": { "crons": ["*/30 * * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "byk-comments",
+      "database_id": "d3e2ddbd-a708-4f83-98eb-d394ecb35a61"
+    }
+  ],
+  "ratelimits": [
+    { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "vars": {
+    // @byk.im. Only this account can approve, hide or block.
+    "OWNER_DID": "did:plc:kl3s4yablm3fgnxfkn47uy5r",
+    // Origins that may receive comments, comma separated. Photos and albums are known
+    // by their share links, which are on photos.byk.im.
+    "SITES": "https://byk.im,https://photos.byk.im",
+    // Record types. Also listed in each site's client-metadata.json scope. The first two are
+    // from https://github.com/erlend-sh/thread-lexicon, which has no way to approve a person.
+    "COLLECTION": "garden.msg.post",
+    "OVERRIDES": "garden.msg.override",
+    "DECISIONS": "im.byk.commentDecision",
+    // Where the site owner moderates, and returns to after connecting their account.
+    "MODERATION_URL": "https://byk.im/comments/",
+    // Finds comments made without telling this Worker. Set to "" to turn off,
+    // or point it at your own Constellation instance.
+    "BACKLINKS_URL": "https://constellation.microcosm.blue",
+    // Where to read the Bluesky posts that link to a page. Set to "" to leave them out.
+    "BLUESKY_URL": "https://public.api.bsky.app"
+  }
+  // Optional: `wrangler secret put NOTIFY_URL` with an https URL that accepts a
+  // plain-text POST (an ntfy topic, say) to hear about comments awaiting approval.
+}

@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "im.byk.commentDecision",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A site owner's decision about a commenter. Delete the record to undo it.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["action", "target", "createdAt"],
+        "properties": {
+          "action": { "type": "string", "enum": ["trust", "block"] },
+          "target": {
+            "type": "string",
+            "format": "did",
+            "description": "The account."
+          },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

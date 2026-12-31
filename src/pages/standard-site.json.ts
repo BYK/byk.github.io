@@ -7,9 +7,12 @@ import {
   assetUrlToDistPath,
   type BlobSource,
   buildDocumentRecord,
+  buildPhotosPublicationRecord,
   buildPublicationRecord,
   documentRkey,
   documentUri,
+  PHOTOS_PUBLICATION_RKEY,
+  PHOTOS_PUBLICATION_URI,
   PUBLICATION_RKEY,
   publicationUri,
 } from "../lib/standard-site";
@@ -130,12 +133,19 @@ export async function GET() {
     rkeys.add(document.rkey);
   }
 
+  const icon = await buildIconSource();
   const manifest = {
     publication: {
       rkey: PUBLICATION_RKEY,
       uri: publicationUri(),
       record: buildPublicationRecord(),
-      icon: await buildIconSource(),
+      icon,
+    },
+    photosPublication: {
+      rkey: PHOTOS_PUBLICATION_RKEY,
+      uri: PHOTOS_PUBLICATION_URI,
+      record: buildPhotosPublicationRecord(),
+      icon,
     },
     documents,
   };

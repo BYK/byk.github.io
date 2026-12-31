@@ -18,6 +18,7 @@ const page = {
     class="container mx-auto max-w-screen-xl px-7 py-10 mb-10 min-h-[60vh] text-pacamara-primary/70 dark:text-white/70"
     data-photos-page
     data-origin={config.photos}
+    data-comments-origin={config.comments}
   >
     <a href="/photos/" data-back hidden class="inline-block mb-6 text-[14px] hover:text-pacamara-accent">← All albums</a>
     <h1 class="font-pacamara-space font-bold text-4xl lg:text-6xl leading-tight text-pacamara-dark dark:text-white">
@@ -37,11 +38,20 @@ const page = {
         class="bg-transparent border-pacamara-secondary border-[1px] leading-none rounded-full py-2 px-4 text-pacamara-primary dark:text-pacamara-secondary cursor-pointer hover:bg-pacamara-accent hover:border-pacamara-accent transition-all duration-300"
         >Share</button
       >
+      <button
+        data-show-comments
+        hidden
+        class="bg-transparent border-pacamara-secondary border-[1px] leading-none rounded-full py-2 px-4 text-pacamara-primary dark:text-pacamara-secondary cursor-pointer hover:bg-pacamara-accent hover:border-pacamara-accent transition-all duration-300"
+        >Comments</button
+      >
     </div>
     <p data-message role="status"></p>
     <noscript><p>The albums need JavaScript to load.</p></noscript>
     <ul data-albums class="grid gap-x-10 gap-y-14 sm:grid-cols-2 lg:grid-cols-3"></ul>
     <div data-photos class="photo-rows"></div>
+    <section data-album-comments hidden class="comments max-w-screen-md mt-16">
+      <site-comments id="comments" subject=""></site-comments>
+    </section>
     <template data-album-template>
       <li>
         <a class="group block">
@@ -61,6 +71,7 @@ const page = {
     </template>
     <Viewer />
   </main>
+  <script is:inline type="module" src={`${config.comments}/comments.js`}></script>
 </Base>
 
 <script>

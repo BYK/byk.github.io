@@ -1,0 +1,30 @@
+{
+  "name": "byk-comments",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Comments for independently hosted sites, stored in each commenter's own atproto account.",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p widget/tsconfig.json",
+    "test": "node --test test/worker.test.mjs",
+    "dev": "pnpm build && wrangler dev",
+    "db:create": "wrangler d1 create byk-comments",
+    "db:migrate": "wrangler d1 migrations apply byk-comments --remote",
+    "deploy": "pnpm build && wrangler deploy"
+  },
+  "devDependencies": {
+    "@atproto/oauth-client-browser": "^0.6.2",
+    "@cloudflare/workers-types": "^4.20260101.0",
+    "esbuild": "^0.28.2",
+    "miniflare": "^4.0.0",
+    "typescript": "^5.9.0",
+    "wrangler": "^4.100.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd"
+    ]
+  }
+}

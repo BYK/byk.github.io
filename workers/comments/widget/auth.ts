@@ -1,0 +1,135 @@
+/**
+ * Signing in and writing to the visitor's own account. This is the heavy part,
+ * so comments.ts only loads it for people who sign in.
+ */
+import { BrowserOAuthClient, OAuthResolverError, type OAuthSession } from "@atproto/oauth-client-browser";
+
+const RETURN_KEY = "site-comments:return";
+/** Set while signed in, so other visitors never download this file. */
+export const SIGNED_IN_KEY = "site-comments:did";
+
+let client: Promise<BrowserOAuthClient> | undefined;
+
+function getClient(api: string, metadata: string) {
+  return (client ??= (async () => {
+    const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+    if (!isLocal) return BrowserOAuthClient.load({ clientId: metadata, handleResolver: api });
+    // Account servers can't fetch metadata from a laptop, so atproto has a
+    // built-in client for local development that carries it in the address.
+    const { redirect_uris, scope } = await (await fetch(metadata)).json();
+    const redirect = `http://127.0.0.1:${location.port}${new URL(redirect_uris[0]).pathname}`;
+    const params = new URLSearchParams({ redirect_uri: redirect, scope });
+    return new BrowserOAuthClient({
+      handleResolver: api,
+      clientMetadata: `http://localhost?${params}` as never,
+    });
+  })());
+}
+
+export class Account {
+  constructor(
+    private session: OAuthSession,
+    private scope: string,
+  ) {}
+
+  get did(): string {
+    return this.session.did;
+  }
+
+  canWrite(collection: string) {
+    return this.scope.split(" ").some((s) => s.split("?")[0] === `repo:${collection}`);
+  }
+
+  private async call(method: string, body: object) {
+    const res = await this.session.fetchHandler(`/xrpc/com.atproto.repo.${method}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repo: this.did, ...body }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(result.message ?? `Your account server said ${res.status}.`);
+    return result;
+  }
+
+  async create(collection: string, record: object): Promise<string> {
+    const { uri } = await this.call("createRecord", {
+      collection,
+      // Account servers don't know this record type, so they can't validate it.
+      validate: false,
+      record: { $type: collection, ...record, createdAt: new Date().toISOString() },
+    });
+    return uri;
+  }
+
+  async delete(uri: string) {
+    const [collection, rkey] = uri.split("/").slice(3);
+    await this.call("deleteRecord", { collection, rkey });
+  }
+
+  async signOut() {
+    localStorage.removeItem(SIGNED_IN_KEY);
+    await this.session.signOut();
+  }
+}
+
+async function toAccount(session: OAuthSession) {
+  const { scope } = await session.getTokenInfo(false);
+  localStorage.setItem(SIGNED_IN_KEY, session.did);
+  return new Account(session, scope);
+}
+
+/** Sends the visitor to their own account server. Does not return. */
+export async function signIn(api: string, metadata: string, handle: string, scope: string) {
+  sessionStorage.setItem(
+    RETURN_KEY,
+    // Keep an existing fragment: the gallery uses it to say which photo is open.
+    location.pathname + location.search + (location.hash || "#comments"),
+  );
+  try {
+    await (await getClient(api, metadata)).signInRedirect(handle, { scope });
+  } catch (error) {
+    console.error("site-comments", error);
+    throw new Error(
+      error instanceof OAuthResolverError
+        ? `Couldn't find an account called ${handle}. Check the handle and try again.`
+        : "Your account server didn't accept the sign-in. Please try again later.",
+    );
+  }
+}
+
+/** Finish signing in on the callback page, then go back to where they were. */
+export async function finishSignIn(api: string, metadata: string): Promise<Account | null> {
+  const oauth = await getClient(api, metadata);
+  const params = oauth.readCallbackParams();
+  if (!params) return null;
+  const back = sessionStorage.getItem(RETURN_KEY);
+  sessionStorage.removeItem(RETURN_KEY);
+  // Only ever a path on this site.
+  const target = back && /^\/(?!\/)/.test(back) ? new URL(back, location.origin) : null;
+  const elsewhere = target && target.pathname !== location.pathname ? target : null;
+  try {
+    const { session } = await oauth.initCallback(params);
+    const account = await toAccount(session);
+    if (elsewhere) location.replace(elsewhere);
+    return account;
+  } catch (error) {
+    // Pressing "Deny" isn't worth an error page.
+    if (params.get("error") === "access_denied" && elsewhere) {
+      location.replace(elsewhere);
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function restore(api: string, metadata: string): Promise<Account | null> {
+  const oauth = await getClient(api, metadata);
+  try {
+    const result = await oauth.initRestore();
+    if (result) return await toAccount(result.session);
+  } catch (error) {
+    console.info("site-comments: session ended", error);
+  }
+  localStorage.removeItem(SIGNED_IN_KEY);
+  return null;
+}

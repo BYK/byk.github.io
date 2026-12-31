@@ -2,6 +2,8 @@
  * Fills /photos from the Worker in workers/photos: every album, or one with ?album=<name>.
  * Because the list comes from there, new albums show up without building the blog again.
  */
+import { setUpComments } from "./photo-comments";
+
 interface Photo {
   id: string;
   width: number;
@@ -145,6 +147,8 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string, top: n
     return link;
   });
 
+  const comments = setUpComments(root, `${origin}/${slug}`, () => grid.growTo(photos.length));
+
   const show = setUpViewer(find<HTMLDialogElement>(root, "dialog"), {
     count: photos.length,
     id: (index) => photos[index].id,
@@ -166,6 +170,7 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string, top: n
     },
     share: (status, index, restore) =>
       shareLink(status, title, `${origin}/${slug}/${photos[index].id}`, restore),
+    shown: (index) => comments.show(photos[index].id),
     closed(index) {
       // The viewer may have moved past what has been added to the page so far.
       grid.growTo(index + 1);
@@ -238,6 +243,7 @@ interface Slides {
   /** Camera and settings, or nothing if the photo doesn't have them. */
   details(index: number): Promise<string>;
   share(status: HTMLElement, index: number, restore: () => string): void;
+  shown(index: number): void;
   closed(index: number): void;
 }
 
@@ -269,6 +275,7 @@ function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
     previous.disabled = index === 0;
     next.disabled = index === slides.count - 1;
     setHash(slides.id(index));
+    slides.shown(index);
     if (!dialog.open) {
       dialog.showModal();
       // Otherwise the first button starts out highlighted.
@@ -302,14 +309,17 @@ function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
     setHash("");
     slides.closed(current);
   });
+  // Arrow keys and swipes in the comments belong to whoever is writing or scrolling there.
+  const inComments = (event: Event) => (event.target as Element).closest("[data-comments]") !== null;
   dialog.addEventListener("keydown", (event) => {
+    if (inComments(event)) return;
     if (event.key === "ArrowLeft") show(current - 1);
     if (event.key === "ArrowRight") show(current + 1);
   });
 
   let start: PointerEvent | null = null;
   dialog.addEventListener("pointerdown", (event) => {
-    start = event.isPrimary && event.pointerType !== "mouse" ? event : null;
+    start = event.isPrimary && event.pointerType !== "mouse" && !inComments(event) ? event : null;
   });
   dialog.addEventListener("pointercancel", () => (start = null));
   dialog.addEventListener("pointerup", (event) => {

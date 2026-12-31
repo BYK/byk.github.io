@@ -107,7 +107,7 @@ async function uploadBlob(pds, bytes, mimeType, token) {
 }
 
 /**
- * Read a manifest blob source from the build output and upload it, returning the
+ * Read a blob source from the build output and upload it, returning the
  * blob ref. Best-effort: a missing or oversized file logs a warning and returns
  * null so the record is still published — just without the image — rather than
  * failing the whole run. (The bytes ship to AT Protocol exactly as built; the
@@ -228,16 +228,17 @@ async function main() {
     );
   }
 
+  const publications = [manifest.publication, manifest.photosPublication];
   const records = [
-    {
-      collection: manifest.publication.record.$type,
-      rkey: manifest.publication.rkey,
-      record: manifest.publication.record,
-      uri: manifest.publication.uri,
+    ...publications.map((publication) => ({
+      collection: publication.record.$type,
+      rkey: publication.rkey,
+      record: publication.record,
+      uri: publication.uri,
       // Publication icon: blob field is `icon`.
       blobField: "icon",
-      blobSource: manifest.publication.icon,
-    },
+      blobSource: publication.icon,
+    })),
     ...manifest.documents.map((doc) => ({
       collection: doc.record.$type,
       rkey: doc.rkey,
@@ -289,7 +290,10 @@ async function main() {
   } else {
     const collection = manifest.documents[0].record.$type;
     const keep = new Set(manifest.documents.map((doc) => doc.rkey));
-    const existing = await listAllRecords(pds, session.did, collection);
+    // The comments Worker looks after the documents for photos.
+    const existing = (await listAllRecords(pds, session.did, collection)).filter(
+      (rec) => rec.value.site !== manifest.photosPublication.uri,
+    );
     const orphans = computeOrphanRkeys(existing, keep);
     for (const rkey of orphans) {
       await xrpcPost(
@@ -305,7 +309,7 @@ async function main() {
   }
 
   console.log(
-    `\nDone — published 1 publication + ${manifest.documents.length} ` +
+    `\nDone — published ${publications.length} publications + ${manifest.documents.length} ` +
       `document(s)${deleted > 0 ? `, pruned ${deleted} orphan(s)` : ""}.`,
   );
 }
