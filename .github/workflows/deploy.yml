@@ -29,6 +29,13 @@ jobs:
       # never point at missing records.
       - name: Publish standard.site records to the byk.im PDS
         run: node scripts/publish-standard-site.mjs
+      # Only drafts the email, so nothing goes out before the post is live.
+      # A failure here must not hold back the site.
+      - name: Draft an email for new posts in Loops
+        continue-on-error: true
+        env:
+          LOOPS_API_KEY: ${{ secrets.LOOPS_API_KEY }}
+        run: node scripts/draft-post-email.mjs
 
   deploy:
     needs: build
