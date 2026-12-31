@@ -11,7 +11,7 @@ const { slug } = Astro.props;
 const subject = new URL(documentPath(slug), SITE_URL).href;
 ---
 
-<section class="comments mx-auto max-w-screen-lg px-7 lg:px-0 pt-10 mb-10">
+<section class="comments">
   <site-comments id="comments" subject={subject} passages="[data-passages]"></site-comments>
   <noscript>
     <p>Comments need JavaScript.</p>
