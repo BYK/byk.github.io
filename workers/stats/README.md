@@ -8,10 +8,11 @@ The small Cloudflare Worker that helps [the blog](https://byk.im) count its read
   here today.
 - **What it doesn't do:** set cookies, store anything, or pass on the visitor's IP address.
 
-## Turn it on
+## Deploys
 
-1. Deploy this Worker: `pnpm install && pnpm run deploy` in this folder.
-2. Set `sentryDsn` in `src/config.mjs`. The Worker reads it too, so deploy it again after a change.
+Cloudflare deploys it when this folder or `src/config.mjs` changes on `master`. The Sentry project's
+DSN is `sentryDsn` in `src/config.mjs`, for both the browser and this Worker. An empty one turns
+everything off.
 
 ## What ends up in Sentry
 

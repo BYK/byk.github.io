@@ -1,6 +1,6 @@
 /**
  * Counts page views in Sentry, and has it collect errors and page speed. Stores nothing about the
- * visitor and sets no cookies. Off until `sentryDsn` is set, and only ever runs on the real site.
+ * visitor and sets no cookies. Only ever runs on the real site.
  */
 import config from "../config.mjs";
 
