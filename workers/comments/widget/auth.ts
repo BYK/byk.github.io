@@ -78,20 +78,23 @@ async function toAccount(session: OAuthSession) {
   return new Account(session, scope);
 }
 
-/** Sends the visitor to their own account server. Does not return. */
-export async function signIn(api: string, metadata: string, handle: string, scope: string) {
+/**
+ * Sends the visitor to sign in, then does not return. `account` is a handle, or the address of a
+ * server that will ask who they are.
+ */
+export async function signIn(api: string, metadata: string, account: string, scope: string) {
   sessionStorage.setItem(
     RETURN_KEY,
     // Keep an existing fragment: the gallery uses it to say which photo is open.
     location.pathname + location.search + (location.hash || "#comments"),
   );
   try {
-    await (await getClient(api, metadata)).signInRedirect(handle, { scope });
+    await (await getClient(api, metadata)).signInRedirect(account, { scope });
   } catch (error) {
     console.error("site-comments", error);
     throw new Error(
-      error instanceof OAuthResolverError
-        ? `Couldn't find an account called ${handle}. Check the handle and try again.`
+      error instanceof OAuthResolverError && !account.startsWith("https://")
+        ? `Couldn't find an account called ${account}. Check the handle and try again.`
         : "Your account server didn't accept the sign-in. Please try again later.",
     );
   }

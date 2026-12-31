@@ -32,7 +32,7 @@ export function parseAtUri(value: unknown): AtUri | null {
 }
 
 /** Other people's servers are on the far end, so bound the time and the size. */
-async function get(url: string, headers: Record<string, string> = {}, maxBody = MAX_BODY) {
+export async function read(url: string, headers: Record<string, string> = {}, maxBody = MAX_BODY) {
   const res = await fetch(url, {
     headers,
     redirect: "manual",
@@ -53,8 +53,13 @@ async function get(url: string, headers: Record<string, string> = {}, maxBody = 
       chunks.push(value);
     }
   }
-  const text = await new Blob(chunks).text();
-  return { status: res.status, ok: res.ok, text };
+  const body = new Blob(chunks, { type: res.headers.get("content-type") ?? "" });
+  return { status: res.status, ok: res.ok, body };
+}
+
+async function get(url: string, headers?: Record<string, string>, maxBody?: number) {
+  const { status, ok, body } = await read(url, headers, maxBody);
+  return { status, ok, text: await body.text() };
 }
 
 export async function getJson(

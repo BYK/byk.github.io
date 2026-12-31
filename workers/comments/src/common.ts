@@ -7,6 +7,7 @@ export interface Env {
   OVERRIDES: string;
   DECISIONS: string;
   NOTES?: string;
+  AVATARS_URL?: string;
   MODERATION_URL: string;
   BACKLINKS_URL?: string;
   BLUESKY_URL?: string;

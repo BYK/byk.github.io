@@ -89,6 +89,8 @@ https address that accepts a plain-text POST, such as an ntfy topic.
   turn this off.
 - Margin notes are found the same way as comments from other apps, below. Set `NOTES` to `""` to
   leave them out.
+- Profile pictures pass through the Worker and are cached for a day, so reading a page tells nobody
+  else about it.
 - Comments made with other apps are found through
   [Constellation](https://constellation.microcosm.blue), which can also be self-hosted. Set
   `BACKLINKS_URL` to `""` to do without.

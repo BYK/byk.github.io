@@ -28,6 +28,13 @@ interface Bluesky {
   reposts: number;
   posts: Post[];
 }
+/** A comment that is still being written, kept while its author is away to sign in. */
+interface Unsent {
+  draft: string;
+  quote: Quote | null;
+  replyTo: Comment | null;
+  sendUntil: number;
+}
 interface Settings {
   owner: string;
   collection: string;
@@ -45,6 +52,9 @@ interface Decision {
 const API = new URL(import.meta.url).origin;
 const SIGNED_IN_KEY = "site-comments:did";
 const MAX_TEXT = 3000;
+const BLUESKY = "https://bsky.social";
+/** How long signing in may take for the comment to still be posted by itself afterwards. */
+const SIGN_IN_TIME = 15 * 60_000;
 
 type Child = Node | string | false | null | undefined;
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -84,6 +94,12 @@ const formatDate = (iso: string) =>
 const nameOf = (c: { handle: string | null; did?: string; target?: string }) =>
   c.handle ? `@${c.handle}` : (c.did ?? c.target ?? "Unknown account");
 
+const avatarOf = (c: { did: string; handle: string | null }) => {
+  const picture = h("img", { src: `${API}/avatar/${c.did}`, alt: "", loading: "lazy", width: 32, height: 32 });
+  picture.onerror = () => picture.remove();
+  return h("span", { class: "avatar", ariaHidden: "true" }, (c.handle ?? "?")[0].toUpperCase(), picture);
+};
+
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
 /** Where to see something that was written in another app, or null for a comment made here. */
@@ -105,6 +121,7 @@ abstract class Base extends HTMLElement {
   protected error = "";
   protected notice = "";
   private handle = "";
+  private otherAccount = false;
   private starts = 0;
 
   protected get metadata() {
@@ -170,7 +187,14 @@ abstract class Base extends HTMLElement {
     return h("button", { type: "button", class: kind, disabled: this.busy, onclick: () => void this.run(action) }, label);
   }
 
-  protected signInForm(scope: () => string, label: string, before?: () => void) {
+  /** Bluesky asks people who they are, so only those with an account elsewhere need to type it. */
+  protected signInForm(scope: () => string, before?: () => void) {
+    const signIn = (account: string) =>
+      this.run(async () => {
+        before?.();
+        const auth = await import("./auth");
+        await auth.signIn(API, this.metadata, account, scope());
+      });
     const input = h("input", {
       name: "handle",
       value: this.handle,
@@ -188,18 +212,26 @@ abstract class Base extends HTMLElement {
       "form",
       { class: "signin" },
       h("label", {}, h("span", {}, "Your handle"), input),
-      h("button", { type: "submit", class: "primary", disabled: this.busy }, this.busy ? "Signing in…" : label),
+      h("button", { type: "submit", class: "primary", disabled: this.busy }, "Sign in"),
     );
     form.onsubmit = (event) => {
       event.preventDefault();
-      const handle = input.value.trim().replace(/^@/, "");
-      before?.();
-      void this.run(async () => {
-        const auth = await import("./auth");
-        await auth.signIn(API, this.metadata, handle, scope());
-      });
+      void signIn(input.value.trim().replace(/^@/, ""));
     };
-    return form;
+    const other = h("details", { open: this.otherAccount }, h("summary", {}, "Use another atproto account"), form);
+    other.ontoggle = () => {
+      this.otherAccount = other.open;
+    };
+    return h(
+      "div",
+      { class: "accounts" },
+      h(
+        "button",
+        { type: "button", class: "primary", disabled: this.busy, onclick: () => void signIn(BLUESKY) },
+        this.busy ? "One moment…" : "Continue with Bluesky",
+      ),
+      other,
+    );
   }
 
   protected body(c: Comment, extra: Child[], replyTo?: string, toPassage?: () => void) {
@@ -210,6 +242,7 @@ abstract class Base extends HTMLElement {
       h(
         "header",
         {},
+        avatarOf(c),
         h("a", { href: `https://bsky.app/profile/${c.did}`, rel: "nofollow ugc", class: "name" }, nameOf(c)),
         c.did === this.settings?.owner && h("span", { class: "badge" }, "Author"),
         h("time", { dateTime: c.created_at }, formatDate(c.created_at)),
@@ -242,7 +275,9 @@ abstract class Base extends HTMLElement {
       ...(this.view().filter(Boolean) as Node[]),
     );
     if (field) {
-      const same = this.root.querySelector<HTMLTextAreaElement | HTMLInputElement>(typing.localName);
+      const same = this.root.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+        typing.name ? `[name="${typing.name}"]` : typing.localName,
+      );
       same?.focus({ preventScroll: true });
       same?.setSelectionRange(typing.selectionStart, typing.selectionEnd);
     }
@@ -267,6 +302,8 @@ class SiteComments extends Base {
   private replyTo: Comment | null = null;
   private draft = "";
   private quote: Quote | null = null;
+  /** Until when the restored draft should be posted as soon as we know who wrote it. */
+  private sendUntil = 0;
   private passages: Passages | null = null;
   private subject = "";
 
@@ -282,7 +319,7 @@ class SiteComments extends Base {
       this.getAttribute("subject") ?? canonical ?? location.origin + location.pathname;
     if (subject === this.subject) return;
     this.saveDraft();
-    Object.assign(this, { subject, draft: "", quote: null, replyTo: null, comments: [], waiting: [], pending: 0, bluesky: { likes: 0, reposts: 0, posts: [] } });
+    Object.assign(this, { subject, draft: "", quote: null, sendUntil: 0, replyTo: null, comments: [], waiting: [], pending: 0, bluesky: { likes: 0, reposts: 0, posts: [] } });
     this.error = this.notice = "";
     if (subject) await super.start();
   }
@@ -291,16 +328,20 @@ class SiteComments extends Base {
     const link = document.querySelector<HTMLLinkElement>("link[rel='site.standard.document']");
     return this.getAttribute("thread") ?? link?.getAttribute("href") ?? "";
   }
-  private saveDraft(subject = this.subject, draft = this.draft, quote = this.quote) {
-    if (!subject || !(draft.trim() || quote)) return;
-    sessionStorage.setItem(`site-comments:unsent:${subject}`, JSON.stringify({ draft, quote }));
+  private get unsent(): Unsent {
+    const { draft, quote, replyTo } = this;
+    return { draft, quote, replyTo, sendUntil: 0 };
+  }
+  private saveDraft(unsent = this.unsent, subject = this.subject) {
+    if (!subject || !(unsent.draft.trim() || unsent.quote)) return;
+    sessionStorage.setItem(`site-comments:unsent:${subject}`, JSON.stringify(unsent));
   }
   private restoreDraft() {
     const key = `site-comments:unsent:${this.subject}`;
     const saved = sessionStorage.getItem(key);
     if (!saved) return;
     sessionStorage.removeItem(key);
-    Object.assign(this, JSON.parse(saved));
+    Object.assign(this, JSON.parse(saved) as Unsent);
   }
 
   disconnectedCallback() {
@@ -352,6 +393,10 @@ class SiteComments extends Base {
       this.account = await restoring;
       if (this.canModerate) await this.refresh();
     }
+    // They pressed a button to post this and then had to sign in, so finish the job.
+    const send = this.sendUntil > Date.now();
+    this.sendUntil = 0;
+    if (send && this.account && this.open) await this.run(() => this.post());
   }
 
   private async refresh() {
@@ -379,7 +424,7 @@ class SiteComments extends Base {
   }
 
   private async post() {
-    const { subject, thread, draft, quote, replyTo } = this;
+    const { subject, thread, draft, quote, replyTo, unsent } = this;
     const text = draft.trim();
     if (!text) return;
     // The page may move on to another photo while this is being sent.
@@ -396,7 +441,7 @@ class SiteComments extends Base {
       });
     } catch (error) {
       if (here()) this.draft = draft;
-      else this.saveDraft(subject, draft, quote);
+      else this.saveDraft(unsent, subject);
       throw error;
     }
     if (here()) this.replyTo = this.quote = null;
@@ -568,14 +613,13 @@ class SiteComments extends Base {
           )
         : this.signInForm(
             () => `atproto repo:${collection}?action=create&action=delete`,
-            "Sign in to comment",
-            () => this.saveDraft(),
+            () => this.saveDraft({ ...this.unsent, sendUntil: Date.now() + SIGN_IN_TIME }),
           ),
       !this.account &&
         h(
           "p",
           { class: "hint" },
-          "Sign in with Bluesky or any other atproto account. Your comment is public and stored in your own account, so you can delete it at any time.",
+          "Your comment is posted once you've signed in. It is public and stored in your own account, so you can delete it at any time.",
         ),
     );
   }
@@ -653,10 +697,8 @@ class SiteCommentsQueue extends Base {
         h("h2", {}, "Moderate comments"),
         h("p", { class: "hint" }, "This page is for the site owner."),
         this.messages(),
-        this.signInForm(
-          () =>
-            ["atproto", ...[collection, overrideCollection, decisionCollection].map((c) => `repo:${c}${write}`)].join(" "),
-          "Sign in",
+        this.signInForm(() =>
+          ["atproto", ...[collection, overrideCollection, decisionCollection].map((c) => `repo:${c}${write}`)].join(" "),
         ),
       ];
     }
