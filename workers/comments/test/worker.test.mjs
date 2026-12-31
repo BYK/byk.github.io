@@ -11,6 +11,7 @@ const ALICE = did("c");
 const MALLORY = did("d");
 const COLLECTION = "garden.msg.post";
 const OVERRIDES = "garden.msg.override";
+const NOTE = "at.margin.note";
 const DECISIONS = "im.byk.commentDecision";
 const PAGE = "https://byk.im/posts/hello/";
 const ALBUM = "https://photos.byk.im/trip";
@@ -74,6 +75,8 @@ async function network(request) {
     }
     const [collection, path] = url.searchParams.get("source").split(/:(.*)/);
     if (collection === COLLECTION) return Response.json({ records: net.backlinks });
+    if (collection.startsWith("at.margin.")) assert.equal(path, "target.source");
+    if (collection === "at.margin.annotation") return Response.json({ records: [] });
     const uris = net.shares[url.searchParams.get("subject")]?.[path] ?? [];
     return Response.json({
       records: uris.map((uri) => {
@@ -173,6 +176,7 @@ before(async () => {
       COLLECTION,
       OVERRIDES,
       DECISIONS,
+      NOTES: `${NOTE}, at.margin.annotation`,
       MODERATION_URL: "https://byk.im/comments/",
       BACKLINKS_URL: "https://index.example",
       BLUESKY_URL: "https://bluesky.example",
@@ -620,4 +624,59 @@ test("replies name the comment they answer", async () => {
   await call("/comments", comment(OWNER, { replyTo: first }));
   await call("/comments", comment(OWNER, { replyTo: `at://${ALICE}/app.bsky.feed.post/x` }));
   assert.deepEqual((await show()).comments.map((c) => c.parent), [null, first, null]);
+});
+
+const quoted = (extra = {}, source = PAGE) => ({
+  source, selector: { type: "TextQuoteSelector", exact: "a passage", prefix: "this is ", suffix: " of it", ...extra },
+});
+
+test("a comment can be about a passage, and a broken one is about the page", async () => {
+  const good = comment(OWNER, { target: quoted() });
+  await call("/comments", good);
+  const broken = [
+    null, "x", { source: PAGE }, quoted({ exact: " " }), quoted({ exact: "x".repeat(3001) }), quoted({ type: "CssSelector" }),
+    quoted({}, "https://evil.example/"),
+  ];
+  for (const target of broken) assert.equal((await call("/comments", comment(OWNER, { target }))).status, 200);
+  const quotes = (await show()).comments.map((c) => c.quote);
+  assert.deepEqual(quotes, [{ exact: "a passage", prefix: "this is ", suffix: " of it" }, ...broken.map(() => null)]);
+  net.records[good].target = quoted({ exact: "another", prefix: 7 });
+  await call("/comments", good);
+  assert.deepEqual((await show()).comments[0].quote, { exact: "another", prefix: "", suffix: " of it" });
+});
+
+function note(author, extra = {}) {
+  const uri = `at://${author}/${NOTE}/m${n++}`;
+  net.records[uri] = {
+    $type: NOTE, motivation: "commenting", createdAt: "2026-12-29T18:00:00Z",
+    body: { value: "Noted", format: "text/plain" }, target: quoted(), ...extra,
+  };
+  return uri;
+}
+
+test("Margin notes on a page wait for approval like comments", async () => {
+  const bare = PAGE.slice(0, -1);
+  const uri = note(ALICE, { target: quoted({}, `${bare}?utm_source=x`) });
+  const highlight = note(ALICE, { motivation: "highlighting", body: undefined });
+  net.shares[bare] = { "target.source": [uri] };
+  share("target.source", highlight);
+  await show();
+  await until(async () => (await show()).pending === 1);
+  const [waiting] = (await call("/queue")).body.pending;
+  assert.deepEqual([waiting.uri, waiting.text, waiting.quote.exact], [uri, "Noted", "a passage"]);
+
+  await call("/decisions", decide("trust", ALICE));
+  const reply = comment(OWNER, { replyTo: uri });
+  await call("/comments", reply);
+  const { comments } = await show();
+  assert.equal(comments.find((c) => c.uri === reply).parent, uri);
+  await call("/decisions", decide("hide", uri));
+  assert.deepEqual((await show()).comments.map((c) => c.uri), [reply]);
+});
+
+test("a Margin note goes only where it says it is", async () => {
+  await show();
+  const elsewhere = note(OWNER, { target: quoted({}, "https://evil.example/") });
+  assert.equal((await call("/comments", elsewhere)).status, 400);
+  assert.equal((await call("/comments", note(OWNER))).body.status, "shown");
 });

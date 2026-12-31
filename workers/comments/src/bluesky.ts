@@ -3,6 +3,7 @@
  * which posts to look at. What they say, and how many likes they have, comes from Bluesky.
  */
 import { getJson, isDid, parseAtUri } from "./atproto";
+import { pageKey } from "./common";
 
 export const POST = "app.bsky.feed.post";
 
@@ -41,13 +42,6 @@ const UNWANTED = new Set([
   "gore",
   "spam",
 ]);
-
-/** The same page, however the link was written. Query strings are usually tracking. */
-function pageKey(value: unknown): string | null {
-  if (typeof value !== "string" || !URL.canParse(value)) return null;
-  const url = new URL(value);
-  return url.host + url.pathname.replace(/\/+$/, "");
-}
 
 function linksTo(record: any, page: string): boolean {
   const facets = Array.isArray(record?.facets) ? record.facets : [];

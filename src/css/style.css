@@ -137,6 +137,7 @@
   --comments-accent-text: var(--color-pacamara-dark);
   --comments-button: var(--color-pacamara-primary);
   --comments-button-text: var(--color-pacamara-white);
+  --comments-background: var(--color-pacamara-white);
   color: var(--color-pacamara-primary);
 }
 
@@ -144,6 +145,7 @@
 .viewer .comments {
   --comments-button: var(--color-pacamara-accent);
   --comments-button-text: var(--color-pacamara-dark);
+  --comments-background: var(--color-pacamara-dark);
   color: var(--color-pacamara-white);
 }
 

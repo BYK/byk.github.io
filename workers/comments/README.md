@@ -8,6 +8,12 @@ a record in the commenter's own atproto (Bluesky) account, attached to the page'
 
 - A comment is a `garden.msg.post` from [thread-lexicon](https://github.com/erlend-sh/thread-lexicon),
   whose `thread` is the document. The lexicon is a draft, so its fields may still change.
+- A comment on a passage also has a `target`, which garden.msg doesn't define. It has the shape that
+  [Margin](https://margin.at) uses in `at.margin.note`: the page as `source`, and a
+  `TextQuoteSelector` with the `exact` text and a little of what comes before and after it. Apps
+  that don't know it show an ordinary comment on the page.
+- Notes that people leave on a page with Margin count as comments too. Highlights without a note
+  don't, and neither do replies made in Margin.
 - Hiding a comment is a `garden.msg.override`.
 - Approving or blocking a person is our own `im.byk.commentDecision` (see `lexicons/`), because
   garden.msg has nothing for that yet.
@@ -29,6 +35,14 @@ For that, the owner connects their account once, at <https://byk.im/comments/>. 
 covers standard.site documents and images only. It is kept in the `oauth` table, and can be
 withdrawn in the account's settings. Until then everything else works, and the documents follow
 later.
+
+## Passages
+
+`<site-comments passages="selector">` lets readers select text in that element and comment on it.
+The site does this for blog posts. The passage is looked up by its text, ignoring spaces, so
+small edits elsewhere in the post do no harm. If the passage itself is rewritten, the comment stays
+in the list with its quote but is no longer highlighted. Set `--comments-highlight` on the page's
+root element to change the colour.
 
 ## Moderate
 
@@ -73,6 +87,8 @@ https address that accepts a plain-text POST, such as an ntfy topic.
   is checked when somebody visits, at most every 15 minutes. Posts Bluesky has moderated, and
   people who ask not to be shown to signed-out readers, are left out. Set `BLUESKY_URL` to `""` to
   turn this off.
+- Margin notes are found the same way as comments from other apps, below. Set `NOTES` to `""` to
+  leave them out.
 - Comments made with other apps are found through
   [Constellation](https://constellation.microcosm.blue), which can also be self-hosted. Set
   `BACKLINKS_URL` to `""` to do without.
