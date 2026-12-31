@@ -1,7 +1,7 @@
 ---
 /**
  * Email sign-up, posted straight to Loops (https://loops.so/docs/forms/custom-form).
- * `card` is the pitch at the end of a post, the default is the bare form.
+ * `card` is the pitch at the end of a post, the default is the footer row.
  * After a sign-up both shrink to a line with the address and a way to change it.
  * Renders nothing until `loopsFormId` is set in config.mjs.
  */
@@ -23,22 +23,37 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
         class:list={[
           card &&
             "rounded-[15px] p-7 lg:p-10 bg-gradient-to-r from-pacamara-secondary/15 to-pacamara-accent/15 dark:from-pacamara-accent/[4%] dark:to-pacamara-secondary/[10%]",
+          !card &&
+            "flex flex-col lg:flex-row gap-x-10 gap-y-5 lg:items-center lg:justify-between",
         ]}
       >
-        {card && (
-          <>
+        {card ? (
+          <div>
             <h2 class="font-pacamara-space font-bold text-2xl text-pacamara-dark dark:text-white transition-all duration-300">
               Enjoyed this one?
             </h2>
             <p class="mt-2 mb-6 text-base lg:text-[18px] text-pacamara-primary/80 dark:text-white/70 transition-all duration-300">
               Get the next one by email. You can unsubscribe with one click.
             </p>
-          </>
+          </div>
+        ) : (
+          <div>
+            <h2 class="font-pacamara-space font-bold text-xl text-pacamara-dark dark:text-white transition-all duration-300">
+              Get new posts by email
+            </h2>
+            <p class="mt-1 text-base text-pacamara-primary/80 dark:text-white/70 transition-all duration-300">
+              I'll email you when I publish something new. You can unsubscribe
+              with one click.
+            </p>
+          </div>
         )}
         <form
           action={`https://app.loops.so/api/newsletter-form/${config.loopsFormId}`}
           method="post"
-          class="flex flex-row flex-wrap gap-3 text-base"
+          class:list={[
+            "flex flex-row flex-wrap gap-3 text-base",
+            !card && "w-full max-w-md lg:w-auto lg:flex-nowrap",
+          ]}
         >
           <input type="hidden" name="source" value={source} />
           <input
@@ -50,7 +65,7 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
             aria-label="Email address"
             class:list={[
               "min-w-0 bg-white dark:bg-pacamara-dark border border-pacamara-primary/50 dark:border-pacamara-secondary leading-none rounded-full py-3 px-5 text-pacamara-primary dark:text-white placeholder:text-pacamara-primary/60 dark:placeholder:text-white/60 transition-all duration-300",
-              card ? "grow basis-56" : "w-52",
+              card ? "grow basis-56" : "grow basis-48 lg:w-64",
             ]}
           />
           <button
