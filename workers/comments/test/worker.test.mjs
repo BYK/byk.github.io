@@ -63,7 +63,33 @@ async function network(request) {
       ? Response.json({ value })
       : Response.json({ error: "RecordNotFound" }, { status: 400 });
   }
-  if (url.hostname === "index.example") return Response.json({ records: net.backlinks });
+  if (url.hostname === "index.example") {
+    if (url.pathname === "/links/all") {
+      const paths = Object.keys(net.shares[url.searchParams.get("target")] ?? {});
+      return Response.json({
+        links: paths.length
+          ? { "app.bsky.feed.post": Object.fromEntries(paths.map((p) => [`.${p}`, { records: 1, distinct_dids: 1 }])) }
+          : {},
+      });
+    }
+    const [collection, path] = url.searchParams.get("source").split(/:(.*)/);
+    if (collection === COLLECTION) return Response.json({ records: net.backlinks });
+    const uris = net.shares[url.searchParams.get("subject")]?.[path] ?? [];
+    return Response.json({
+      records: uris.map((uri) => {
+        const [, , d, c, rkey] = uri.split("/");
+        return { did: d, collection: c, rkey };
+      }),
+    });
+  }
+  if (url.hostname === "bluesky.example") {
+    if (url.pathname.endsWith("getPosts")) {
+      const uris = url.searchParams.getAll("uris");
+      assert.ok(uris.length <= 25);
+      return Response.json({ posts: uris.map((uri) => net.posts[uri]).filter(Boolean) });
+    }
+    return Response.json(net.threads[url.searchParams.get("uri")]);
+  }
   if (url.hostname === "notify.example") {
     net.notified.push(await request.text());
     return new Response("ok");
@@ -149,6 +175,7 @@ before(async () => {
       DECISIONS,
       MODERATION_URL: "https://byk.im/comments/",
       BACKLINKS_URL: "https://index.example",
+      BLUESKY_URL: "https://bluesky.example",
       NOTIFY_URL: "https://notify.example/x",
     },
     outboundService: network,
@@ -163,7 +190,7 @@ after(() => mf.dispose());
 
 beforeEach(async () => {
   net = {
-    calls: [], notified: [], backlinks: [], down: new Set(),
+    calls: [], notified: [], backlinks: [], shares: {}, posts: {}, threads: {}, down: new Set(),
     accounts: {
       [OWNER]: { handle: "byk.im" },
       [ALICE]: { handle: "alice.example" },
@@ -178,7 +205,7 @@ beforeEach(async () => {
     dns: { "byk.im": OWNER, "alice.example": ALICE },
   };
   const db = await mf.getD1Database("DB");
-  for (const t of ["comments", "decisions", "rejected", "synced", "documents", "oauth"]) await db.exec(`DELETE FROM ${t}`);
+  for (const t of ["comments", "decisions", "rejected", "synced", "documents", "oauth", "posts", "shared"]) await db.exec(`DELETE FROM ${t}`);
 });
 
 let n = 0;
@@ -364,6 +391,127 @@ test("comments are kept apart by page and closed to unknown sites", async () => 
   assert.equal((await call("/comments?subject=https://evil.example/")).status, 400);
 });
 
+const CARD = "embed.external.uri";
+const TEXT_LINK = "facets[].features[app.bsky.richtext.facet#link].uri";
+function post(author, extra = {}, record = {}) {
+  const uri = `at://${author}/app.bsky.feed.post/p${String(n++).padStart(5, "0")}`;
+  net.posts[uri] = {
+    uri,
+    author: { did: author, handle: net.accounts[author].handle },
+    record: { text: "Worth a read", createdAt: "2026-12-29T18:00:00Z", embed: { external: { uri: PAGE } }, ...record },
+    likeCount: 0, repostCount: 0, replyCount: 0, ...extra,
+  };
+  return uri;
+}
+const share = (path, ...uris) => { net.shares[PAGE] = { ...net.shares[PAGE], [path]: uris }; };
+/** Visit the page as though its last check for Bluesky posts were long ago. */
+async function visit() {
+  const db = await mf.getD1Database("DB");
+  await db.exec("UPDATE shared SET at = 1");
+  const asked = net.calls.length;
+  await show();
+  await until(async () => (await db.prepare("SELECT at FROM shared WHERE at > 1").first()) !== null);
+  await until(() => net.calls.slice(asked).some((c) => c.includes("/links/all")));
+  let calls;
+  do {
+    calls = net.calls.length;
+    await new Promise((r) => setTimeout(r, 100));
+  } while (calls !== net.calls.length);
+  return show();
+}
+
+test("Bluesky posts wait for approval while their likes count", async () => {
+  share(CARD, post(ALICE, { likeCount: 7, repostCount: 2 }));
+  let page = await visit();
+  assert.deepEqual(page.bluesky, { likes: 7, reposts: 2, posts: [] });
+  assert.equal(page.pending, 1);
+  assert.match(net.notified[0], /alice\.example on Bluesky/);
+  assert.equal((await call("/queue")).body.pending[0].text, "Worth a read");
+
+  await call("/decisions", decide("trust", ALICE));
+  page = await show();
+  assert.deepEqual([page.pending, page.bluesky.posts.length, page.bluesky.posts[0].likes], [0, 1, 7]);
+  assert.equal(page.comments.length, 0);
+  assert.equal((await call(`/counts?under=${encodeURIComponent("https://byk.im/posts/")}`)).body[PAGE], 1);
+  await visit();
+  assert.equal(net.notified.length, 1);
+});
+
+test("links in the text and without the last slash are found, and each post counts once", async () => {
+  const both = post(OWNER, { likeCount: 3 }, {
+    facets: [{ features: [{ $type: "app.bsky.richtext.facet#link", uri: PAGE }] }],
+  });
+  share(CARD, both);
+  share(TEXT_LINK, both);
+  const bare = PAGE.slice(0, -1);
+  net.shares[bare] = { [CARD]: [post(OWNER, { likeCount: 1 }, { embed: { external: { uri: bare } } })] };
+  const { bluesky } = await visit();
+  assert.deepEqual([bluesky.likes, bluesky.posts.length], [4, 2]);
+});
+
+test("replies come along, except ones the thread's author hid", async () => {
+  const root = post(OWNER, { replyCount: 3, likeCount: 1 });
+  share(CARD, root);
+  const reply = (author, parent, text) => net.posts[post(author, { likeCount: 50 }, { text, embed: undefined, reply: { parent: { uri: parent } } })];
+  const first = reply(ALICE, root, "Agreed");
+  const nested = reply(OWNER, first.uri, "Thanks");
+  const hidden = reply(MALLORY, root, "Buy pills");
+  net.threads[root] = {
+    thread: { replies: [{ post: first, replies: [{ post: nested }] }, { post: hidden }, { notFound: true }] },
+    threadgate: { record: { hiddenReplies: [hidden.uri] } },
+  };
+  let page = await visit();
+  assert.deepEqual([page.pending, page.bluesky.posts.length], [1, 2]);
+  assert.equal(page.bluesky.likes, 1, "likes on replies are not likes for the page");
+  await call("/decisions", decide("trust", ALICE));
+  page = await show();
+  assert.equal(page.bluesky.posts.find((p) => p.uri === nested.uri).parent, first.uri);
+});
+
+test("moderated, signed-in-only and unrelated posts are left out", async () => {
+  share(
+    CARD,
+    post(ALICE, { likeCount: 1, labels: [{ val: "spam" }] }),
+    post(ALICE, { likeCount: 1, author: { did: ALICE, handle: "alice.example", labels: [{ val: "!no-unauthenticated" }] } }),
+    post(ALICE, { likeCount: 1 }, { embed: { external: { uri: "https://byk.im/posts/other/" } } }),
+    post(ALICE, { likeCount: 1 }, { embed: { external: { uri: `${PAGE}?utm_source=x` } } }),
+  );
+  const { pending, bluesky } = await visit();
+  assert.deepEqual([pending, bluesky.likes], [1, 1]);
+});
+
+test("hiding one Bluesky post takes its likes with it", async () => {
+  const uri = post(ALICE, { likeCount: 9 });
+  share(CARD, uri);
+  await visit();
+  assert.equal((await call("/decisions", decide("hide", uri))).status, 200);
+  const { pending, bluesky } = await show();
+  assert.deepEqual([pending, bluesky.likes], [0, 0]);
+  assert.equal((await call("/queue")).body.decisions[0].text, "Worth a read");
+});
+
+test("deleted posts go, new likes arrive, and an outage changes nothing", async () => {
+  const [kept, deleted] = [post(OWNER, { likeCount: 1 }), post(OWNER)];
+  share(CARD, kept, deleted);
+  assert.equal((await visit()).bluesky.posts.length, 2);
+  net.down.add("bluesky.example");
+  assert.equal((await visit()).bluesky.posts.length, 2);
+  net.down.clear();
+  delete net.posts[deleted];
+  net.posts[kept].likeCount = 5;
+  const { bluesky } = await visit();
+  assert.deepEqual([bluesky.posts.length, bluesky.likes], [1, 5]);
+});
+
+test("one person cannot flood a page, and a visit stays within the request limit", async () => {
+  const uris = Array.from({ length: 60 }, () => post(ALICE, { replyCount: 1 }));
+  for (const uri of uris) net.threads[uri] = { thread: { replies: [] } };
+  share(CARD, ...uris);
+  net.calls = [];
+  assert.equal((await visit()).pending, 5);
+  assert.ok(net.calls.length <= 50, `${net.calls.length} requests`);
+});
+
 test("a page is open when it names its document, and stays open through an outage", async () => {
   assert.equal((await show(ALBUM, ALBUM_DOC)).open, true);
   assert.equal((await show(PAGE, ALBUM_DOC)).open, false);
@@ -373,13 +521,13 @@ test("a page is open when it names its document, and stays open through an outag
   assert.equal((await show(PHOTO, PHOTO_DOC)).open, false);
 });
 
-const visit = (path, headers = {}) =>
+const browse = (path, headers = {}) =>
   mf.dispatchFetch(`https://comments.byk.im${path}`, { headers, redirect: "manual" });
 async function connect(change = (query) => query) {
-  const start = await visit("/connect");
+  const start = await browse("/connect");
   const cookie = start.headers.get("set-cookie").split(";")[0];
   const query = { state: cookie.split("=")[1], iss: "https://auth.example", code: "c" };
-  return { start, end: await visit(`/oauth/callback?${new URLSearchParams(change(query))}`, { cookie }) };
+  return { start, end: await browse(`/oauth/callback?${new URLSearchParams(change(query))}`, { cookie }) };
 }
 
 test("the owner connects once, for documents only", async () => {
@@ -388,7 +536,7 @@ test("the owner connects once, for documents only", async () => {
   assert.equal(net.pushed.get("scope"), "atproto repo:site.standard.document blob:image/*");
   assert.equal(end.headers.get("location"), "https://byk.im/comments/");
   assert.equal((await call("/queue")).body.connected, true);
-  const metadata = await (await visit("/oauth/client-metadata.json")).json();
+  const metadata = await (await browse("/oauth/client-metadata.json")).json();
   assert.deepEqual(Object.keys(metadata.jwks.keys[0]).sort(), ["alg", "crv", "kid", "kty", "use", "x", "y"]);
 });
 
@@ -398,9 +546,9 @@ test("nobody else can connect", async () => {
   net.signedIn = OWNER;
   assert.equal((await connect((q) => ({ ...q, iss: "https://evil.example" }))).end.status, 400);
   assert.equal((await connect((q) => ({ ...q, state: "guess" }))).end.status, 400);
-  const start = await visit("/connect");
+  const start = await browse("/connect");
   const state = start.headers.get("set-cookie").split(";")[0].split("=")[1];
-  assert.equal((await visit(`/oauth/callback?state=${state}&iss=https://auth.example&code=c`)).status, 400);
+  assert.equal((await browse(`/oauth/callback?state=${state}&iss=https://auth.example&code=c`)).status, 400);
   assert.equal((await call("/queue")).body.connected, false);
 });
 

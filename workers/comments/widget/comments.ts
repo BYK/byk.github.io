@@ -2,6 +2,7 @@
  * <site-comments subject="https://…" thread="at://…"> shows and accepts comments for one page.
  * The thread is the page's standard.site document, by default the one the page links to. Both
  * may change, or start out empty, and the subject goes last. Fires "commentschange" with { subject, count }.
+ * Bluesky posts that link to the page are listed below the comments, and included in the count.
  * <site-comments-queue> finishes sign-in and is where the owner moderates.
  */
 import type { Account } from "./auth";
@@ -15,6 +16,14 @@ interface Comment {
   parent: string | null;
   text: string;
   created_at: string;
+}
+interface Post extends Comment {
+  likes: number;
+}
+interface Bluesky {
+  likes: number;
+  reposts: number;
+  posts: Post[];
 }
 interface Settings {
   owner: string;
@@ -71,6 +80,14 @@ const formatDate = (iso: string) =>
 /** A handle that doesn't check out is never shown as though it did. */
 const nameOf = (c: { handle: string | null; did?: string; target?: string }) =>
   c.handle ? `@${c.handle}` : (c.did ?? c.target ?? "Unknown account");
+
+const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+
+/** The address of a Bluesky post, or null for a comment made here. */
+function blueskyUrl(uri: string) {
+  const [, , did, collection, rkey] = uri.split("/");
+  return collection === "app.bsky.feed.post" ? `https://bsky.app/profile/${did}/post/${rkey}` : null;
+}
 
 abstract class Base extends HTMLElement {
   protected root = this.attachShadow({ mode: "open" });
@@ -178,6 +195,7 @@ abstract class Base extends HTMLElement {
   }
 
   protected body(c: Comment, extra: Child[], replyTo?: string) {
+    const post = blueskyUrl(c.uri);
     return h(
       "article",
       { class: "comment" },
@@ -188,8 +206,14 @@ abstract class Base extends HTMLElement {
         c.did === this.settings?.owner && h("span", { class: "badge" }, "Author"),
         h("time", { dateTime: c.created_at }, formatDate(c.created_at)),
       ),
-      h("p", { class: "text" }, replyTo && h("span", { class: "to" }, `${replyTo} `), c.text),
-      extra.some(Boolean) && h("footer", {}, ...extra),
+      h("p", { class: "text" }, replyTo && h("span", { class: "to" }, `${replyTo} `), c.text || (post && "Shared this page")),
+      (post || extra.some(Boolean)) &&
+        h(
+          "footer",
+          {},
+          post && h("a", { href: post, rel: "nofollow ugc", class: "page" }, "View on Bluesky"),
+          ...extra,
+        ),
     );
   }
 
@@ -222,6 +246,7 @@ class SiteComments extends Base {
   private comments: Comment[] = [];
   private waiting: Comment[] = [];
   private pending = 0;
+  private bluesky: Bluesky = { likes: 0, reposts: 0, posts: [] };
   private open = false;
   private replyTo: Comment | null = null;
   private draft = "";
@@ -239,7 +264,7 @@ class SiteComments extends Base {
       this.getAttribute("subject") ?? canonical ?? location.origin + location.pathname;
     if (subject === this.subject) return;
     this.saveDraft();
-    Object.assign(this, { subject, draft: "", replyTo: null, comments: [], waiting: [], pending: 0 });
+    Object.assign(this, { subject, draft: "", replyTo: null, comments: [], waiting: [], pending: 0, bluesky: { likes: 0, reposts: 0, posts: [] } });
     this.error = this.notice = "";
     if (subject) await super.start();
   }
@@ -277,8 +302,8 @@ class SiteComments extends Base {
   private async refresh() {
     const { subject } = this;
     const query = new URLSearchParams({ subject, thread: this.thread });
-    const { comments, pending, open, ...settings } = await api<
-      Settings & { comments: Comment[]; pending: number; open: boolean }
+    const { comments, pending, open, bluesky, ...settings } = await api<
+      Settings & { comments: Comment[]; pending: number; open: boolean; bluesky: Bluesky }
     >(`/comments?${query}`);
     // Someone flicking through photos may be on another one by now.
     if (subject !== this.subject) return;
@@ -286,8 +311,10 @@ class SiteComments extends Base {
     this.comments = comments;
     this.pending = pending;
     this.open = open;
+    this.bluesky = bluesky;
+    const count = comments.length + bluesky.posts.length;
     this.dispatchEvent(
-      new CustomEvent("commentschange", { bubbles: true, detail: { subject, count: comments.length } }),
+      new CustomEvent("commentschange", { bubbles: true, detail: { subject, count } }),
     );
     if (this.canModerate) {
       const queue = await api<{ pending: Comment[] }>("/queue");
@@ -360,10 +387,23 @@ class SiteComments extends Base {
     );
   }
 
+  private blueskyPost(p: Post, replyTo?: string) {
+    const moderate = this.canModerate && p.did !== this.settings!.owner;
+    return this.body(
+      p,
+      [
+        p.likes > 0 && h("span", { class: "hint" }, plural(p.likes, "like")),
+        moderate && this.button("Hide", () => this.moderate("hide", p.uri)),
+        moderate && this.button("Block", () => this.moderate("block", p.did)),
+      ],
+      replyTo,
+    );
+  }
+
   /** Replies sit under the comment that started them, one level deep. */
-  private threads() {
-    const byUri = new Map(this.comments.map((c) => [c.uri, c]));
-    const rootOf = (c: Comment) => {
+  private threads<T extends Comment>(items: T[], show: (item: T, replyTo?: string) => Node) {
+    const byUri = new Map(items.map((c) => [c.uri, c]));
+    const rootOf = (c: T) => {
       const seen = new Set<string>();
       let current = c;
       while (current.parent && byUri.has(current.parent) && !seen.has(current.uri)) {
@@ -372,9 +412,9 @@ class SiteComments extends Base {
       }
       return seen.has(current.uri) ? c : current;
     };
-    const replies = new Map<string, Comment[]>();
-    const roots: Comment[] = [];
-    for (const c of this.comments) {
+    const replies = new Map<string, T[]>();
+    const roots: T[] = [];
+    for (const c of items) {
       const root = rootOf(c);
       if (root === c) roots.push(c);
       else replies.set(root.uri, [...(replies.get(root.uri) ?? []), c]);
@@ -383,17 +423,31 @@ class SiteComments extends Base {
       h(
         "li",
         {},
-        this.comment(root),
+        show(root),
         replies.has(root.uri) &&
           h(
             "ol",
             {},
             ...replies.get(root.uri)!.map((c) => {
               const parent = byUri.get(c.parent!);
-              return h("li", {}, this.comment(c, parent && parent !== root ? nameOf(parent) : undefined));
+              return h("li", {}, show(c, parent && parent !== root ? nameOf(parent) : undefined));
             }),
           ),
       ),
+    );
+  }
+
+  private onBluesky() {
+    const { likes, reposts, posts } = this.bluesky;
+    if (!likes && !reposts && !posts.length) return null;
+    const totals = [likes && plural(likes, "like"), reposts && plural(reposts, "repost")];
+    return h(
+      "section",
+      { class: "bluesky" },
+      h("h2", {}, "On Bluesky"),
+      totals.some(Boolean) &&
+        h("p", { class: "hint" }, `${totals.filter(Boolean).join(" and ")} on posts linking here`),
+      posts.length > 0 && h("ol", {}, ...this.threads(posts, (p, replyTo) => this.blueskyPost(p, replyTo))),
     );
   }
 
@@ -454,7 +508,7 @@ class SiteComments extends Base {
     const count = this.comments.length;
     return [
       h("h2", {}, count ? `Comments (${count})` : "Comments"),
-      count > 0 && h("ol", {}, ...this.threads()),
+      count > 0 && h("ol", {}, ...this.threads(this.comments, (c, replyTo) => this.comment(c, replyTo))),
       this.canModerate && this.waiting.length > 0
         ? h(
             "section",
@@ -472,6 +526,7 @@ class SiteComments extends Base {
           h("p", { class: "hint" }, `${this.pending} waiting for approval`),
       this.messages(),
       this.composer(),
+      this.onBluesky(),
     ];
   }
 }

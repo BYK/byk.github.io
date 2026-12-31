@@ -25,6 +25,9 @@ time, .hint, .replying { color: var(--muted); font-size: 0.875rem; }
 .to { color: var(--muted); }
 .comment footer, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.25rem; }
 .waiting { margin-top: 1.5rem; padding: 1rem 1.25rem; border: 1px dashed var(--line); border-radius: 12px; }
+.bluesky { margin-top: 2.5rem; }
+.bluesky h2 { margin-bottom: 0.25rem; }
+.bluesky > .hint { margin: 0 0 0.5rem; }
 .composer { margin-top: 1.5rem; display: grid; gap: 0.75rem; }
 .composer p { margin: 0; }
 textarea, input {

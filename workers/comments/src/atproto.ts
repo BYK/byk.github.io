@@ -32,7 +32,7 @@ export function parseAtUri(value: unknown): AtUri | null {
 }
 
 /** Other people's servers are on the far end, so bound the time and the size. */
-async function get(url: string, headers: Record<string, string> = {}) {
+async function get(url: string, headers: Record<string, string> = {}, maxBody = MAX_BODY) {
   const res = await fetch(url, {
     headers,
     redirect: "manual",
@@ -46,7 +46,7 @@ async function get(url: string, headers: Record<string, string> = {}) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > MAX_BODY) {
+      if (size > maxBody) {
         await reader.cancel();
         throw new Error(`${new URL(url).host}: response too large`);
       }
@@ -57,8 +57,12 @@ async function get(url: string, headers: Record<string, string> = {}) {
   return { status: res.status, ok: res.ok, text };
 }
 
-export async function getJson(url: string, headers?: Record<string, string>): Promise<any> {
-  const res = await get(url, headers);
+export async function getJson(
+  url: string,
+  headers?: Record<string, string>,
+  maxBody?: number,
+): Promise<any> {
+  const res = await get(url, headers, maxBody);
   if (!res.ok) throw new Error(`${new URL(url).host}: HTTP ${res.status}`);
   return JSON.parse(res.text);
 }

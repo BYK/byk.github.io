@@ -68,6 +68,11 @@ https address that accepts a plain-text POST, such as an ntfy topic.
   and adding it again.
 - `COLLECTION`, `OVERRIDES` and `DECISIONS` in `wrangler.jsonc` must match the scope in
   `src/pages/comments/client-metadata.json.ts` at the top of the repository.
+- Bluesky posts that link to a page appear below its comments, with their replies. They wait for
+  approval like comments do, but likes and reposts on the linking posts count straight away. A page
+  is checked when somebody visits, at most every 15 minutes. Posts Bluesky has moderated, and
+  people who ask not to be shown to signed-out readers, are left out. Set `BLUESKY_URL` to `""` to
+  turn this off.
 - Comments made with other apps are found through
   [Constellation](https://constellation.microcosm.blue), which can also be self-hosted. Set
   `BACKLINKS_URL` to `""` to do without.

@@ -8,6 +8,7 @@ export interface Env {
   DECISIONS: string;
   MODERATION_URL: string;
   BACKLINKS_URL?: string;
+  BLUESKY_URL?: string;
   NOTIFY_URL?: string;
 }
 

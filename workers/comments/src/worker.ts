@@ -19,6 +19,7 @@ import {
   resolveIdentity,
   type AtUri,
 } from "./atproto";
+import { POST, findPosts, type Post } from "./bluesky";
 import { Refused, STATUS, ownPage, type Env } from "./common";
 import { clientMetadata, finishConnecting, isConnected, keepAlive, startConnecting } from "./connect";
 import { recheckPages, recordPages, threadPage } from "./pages";
@@ -41,6 +42,7 @@ const SYNC_INTERVAL = 10 * 60_000;
 // Checking one comment takes up to four requests; the free plan allows 50.
 const SYNC_BATCH = 5;
 const RECHECK_BATCH = 5;
+const SHARED_INTERVAL = 15 * 60_000;
 
 const CORS = {
   "access-control-allow-origin": "*",
@@ -52,6 +54,9 @@ const CORS = {
 const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: { ...CORS, "cache-control": "no-store" } });
 
+// Comments and Bluesky posts side by side. Both have the columns that STATUS and FIELDS use.
+const EVERYTHING = `(SELECT uri, did, handle, subject, parent, text, created_at FROM comments
+  UNION ALL SELECT uri, did, handle, subject, parent, text, created_at FROM posts)`;
 const FIELDS = "c.uri, c.did, c.handle, c.subject, c.parent, c.text, c.created_at";
 
 async function statusOf(env: Env, uri: string): Promise<Status | null> {
@@ -190,13 +195,71 @@ async function syncPage(env: Env, thread: string, subject: string) {
   }
 }
 
+/** Pick up Bluesky posts that link to the page. Writes only what changed since last time. */
+async function syncPosts(env: Env, subject: string) {
+  if (!env.BACKLINKS_URL || !env.BLUESKY_URL) return;
+  const last = await env.DB.prepare("SELECT at FROM shared WHERE subject = ?")
+    .bind(subject)
+    .first<number>("at");
+  if (last && Date.now() - last < SHARED_INTERVAL) return;
+  await env.DB.prepare("INSERT OR REPLACE INTO shared (subject, at) VALUES (?, ?)")
+    .bind(subject, Date.now())
+    .run();
+
+  // If any of this fails it throws, which leaves the posts we already have alone.
+  const posts = await findPosts(env.BACKLINKS_URL, env.BLUESKY_URL, subject);
+  const { results } = await env.DB.prepare(
+    `SELECT uri, did, handle, parent, text, created_at, linked, likes, reposts
+     FROM posts WHERE subject = ?`,
+  )
+    .bind(subject)
+    .all<Post>();
+  const before = new Map(results.map((post) => [post.uri, post]));
+  const same = (a: Post, b?: Post) =>
+    b && (Object.keys(a) as (keyof Post)[]).every((key) => a[key] === b[key]);
+
+  const statements = posts
+    .filter((post) => !same(post, before.get(post.uri)))
+    .map((p) =>
+      env.DB.prepare(
+        `INSERT OR REPLACE INTO posts
+           (subject, uri, did, handle, parent, text, created_at, linked, likes, reposts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        subject, p.uri, p.did, p.handle, p.parent, p.text, p.created_at, p.linked, p.likes, p.reposts,
+      ),
+    );
+  const now = new Set(posts.map((post) => post.uri));
+  for (const uri of before.keys()) {
+    if (now.has(uri)) continue;
+    statements.push(
+      env.DB.prepare("DELETE FROM posts WHERE subject = ? AND uri = ?").bind(subject, uri),
+    );
+  }
+  if (statements.length) await env.DB.batch(statements);
+
+  const added = new Set(posts.filter((post) => !before.has(post.uri)).map((post) => post.uri));
+  if (!added.size || !env.NOTIFY_URL) return;
+  const waiting = await env.DB.prepare(
+    `SELECT ${FIELDS} FROM posts c WHERE c.subject = ?2 AND ${STATUS} = 'pending'`,
+  )
+    .bind(env.OWNER_DID, subject)
+    .all<Comment>();
+  const fresh = waiting.results.filter((c) => added.has(c.uri));
+  if (fresh.length) {
+    const who = fresh[0].handle ?? fresh[0].did;
+    const others = fresh.length > 1 ? ` and ${fresh.length - 1} more` : "";
+    await notify(env, `${who}${others} on Bluesky`, subject, fresh[0].text);
+  }
+}
+
 /** Hiding a comment is a garden.msg override. Approving or blocking a person is our own record. */
 function parseDecision(env: Env, collection: string, record: Record<string, unknown>) {
   const { action } = record;
   const target = collection === env.OVERRIDES ? record.subject : record.target;
   const valid =
     collection === env.OVERRIDES
-      ? action === "hide" && parseAtUri(target)?.collection === env.COLLECTION
+      ? action === "hide" && [env.COLLECTION, POST].includes(parseAtUri(target)?.collection ?? "")
       : (action === "trust" || action === "block") && isDid(target);
   return valid ? { action: action as string, target: target as string } : null;
 }
@@ -295,13 +358,24 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       )
         .bind(env.OWNER_DID, subject)
         .all<Comment & { status: Status }>();
+      const posts = (
+        await env.DB.prepare(
+          `SELECT ${FIELDS}, c.linked, c.likes, c.reposts, ${STATUS} AS status FROM posts c
+           WHERE c.subject = ?2 ORDER BY c.created_at`,
+        )
+          .bind(env.OWNER_DID, subject)
+          .all<Comment & Post & { status: Status }>()
+      ).results;
+      // Likes say nothing by themselves, so they count before the post is approved.
+      const counted = posts.filter((p) => p.linked && p.status !== "hidden");
       ctx.waitUntil(
         (async () => {
           if (!open || !(await allowed())) return;
           // One or the other, to stay within the request limit. The next visit does the rest.
           if (await recordPages(env)) return;
-          await syncPage(env, thread!, subject);
-        })().catch((error) => console.warn("sync", subject, error)),
+          await syncPage(env, thread!, subject).catch((error) => console.warn("sync", subject, error));
+          await syncPosts(env, subject);
+        })().catch((error) => console.warn("bluesky", subject, error)),
       );
       return json({
         ...settings,
@@ -309,7 +383,14 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
         comments: results
           .filter((c) => c.status === "shown")
           .map(({ status, ...comment }) => comment),
-        pending: results.filter((c) => c.status === "pending").length,
+        pending: [...results, ...posts].filter((c) => c.status === "pending").length,
+        bluesky: {
+          likes: counted.reduce((sum, p) => sum + p.likes, 0),
+          reposts: counted.reduce((sum, p) => sum + p.reposts, 0),
+          posts: posts
+            .filter((p) => p.status === "shown")
+            .map(({ status, linked, reposts, ...post }) => post),
+        },
       });
     }
 
@@ -318,7 +399,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       const under = ownPage(env, url.searchParams.get("under"));
       if (!under?.endsWith("/")) throw new Refused("Comments are not enabled for that address.");
       const { results } = await env.DB.prepare(
-        `SELECT c.subject, COUNT(*) AS count FROM comments c
+        `SELECT c.subject, COUNT(*) AS count FROM ${EVERYTHING} c
          WHERE c.subject > ?2 AND c.subject < ?3 AND ${STATUS} = 'shown' GROUP BY c.subject`,
       )
         // "0" is the character after "/", so this is everything that starts with `under`.
@@ -339,14 +420,14 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     // Everything in here is already public in the accounts it came from.
     case "GET /queue": {
       const pending = await env.DB.prepare(
-        `SELECT ${FIELDS} FROM comments c WHERE ${STATUS} = 'pending'
+        `SELECT ${FIELDS} FROM ${EVERYTHING} c WHERE ${STATUS} = 'pending'
          ORDER BY c.created_at DESC LIMIT 100`,
       )
         .bind(env.OWNER_DID)
         .all<Comment>();
       const decisions = await env.DB.prepare(
         `SELECT d.uri, d.action, d.target, MAX(c.handle) AS handle, MAX(c.text) AS text
-         FROM decisions d LEFT JOIN comments c ON c.uri = d.target OR c.did = d.target
+         FROM decisions d LEFT JOIN ${EVERYTHING} c ON c.uri = d.target OR c.did = d.target
          GROUP BY d.uri ORDER BY d.uri DESC LIMIT 200`,
       ).all();
       return json({
