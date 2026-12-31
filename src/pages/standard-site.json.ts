@@ -47,6 +47,26 @@ async function buildCoverSource(
   return { path: assetUrlToDistPath(cover.src), mimeType: "image/webp" };
 }
 
+/**
+ * Cover for the email scripts/draft-post-email.mjs drafts. Outlook can't show
+ * WebP, and it is made here so that script needs no dependencies.
+ */
+async function buildEmailImageSource(
+  image: ImageMetadata | undefined,
+): Promise<BlobSource | undefined> {
+  if (!image) return undefined;
+  const cover = await getImage({
+    src: image,
+    width: 1072,
+    height: 536,
+    fit: "cover",
+    format: "jpeg",
+    quality: 82,
+    background: "#ffffff",
+  });
+  return { path: assetUrlToDistPath(cover.src), mimeType: "image/jpeg" };
+}
+
 // Build-time export of the standard.site records for the blog. The publish
 // script (scripts/publish-standard-site.mjs) reads this from dist/ and writes
 // the records to the PDS, so the bytes that ship to AT Protocol are exactly
@@ -113,11 +133,13 @@ export async function GET() {
         textContent: htmlToText(html),
       });
       const coverImage = await buildCoverSource(post.data.image);
+      const emailImage = await buildEmailImageSource(post.data.image);
       return {
         rkey: documentRkey(slug),
         uri: documentUri(slug),
         record,
         ...(coverImage ? { coverImage } : {}),
+        ...(emailImage ? { emailImage } : {}),
       };
     }),
   );

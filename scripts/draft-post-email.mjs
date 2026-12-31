@@ -15,7 +15,6 @@
 import { readFile } from "node:fs/promises";
 import { argv } from "node:process";
 import { fileURLToPath } from "node:url";
-import sharp from "sharp";
 
 const API = "https://app.loops.so/api/v1";
 const API_KEY = process.env.LOOPS_API_KEY;
@@ -133,28 +132,24 @@ async function listCampaignNames() {
   return names;
 }
 
-/** Loops only shows images it hosts, and Outlook can't show WebP. */
-async function uploadCover(cover) {
-  const image = await sharp(fileURLToPath(new URL(cover.path, DIST_URL)))
-    .resize(1072, 536, { fit: "cover" })
-    .flatten({ background: "#ffffff" })
-    .jpeg({ quality: 82 })
-    .toBuffer();
+/** Loops only shows images it hosts. */
+async function uploadImage({ path, mimeType }) {
+  const image = await readFile(new URL(path, DIST_URL));
   const { emailAssetId, presignedUrl } = await loops("POST", "/uploads", {
-    contentType: "image/jpeg",
+    contentType: mimeType,
     contentLength: image.length,
   });
   const response = await fetch(presignedUrl, {
     method: "PUT",
-    headers: { "content-type": "image/jpeg" },
+    headers: { "content-type": mimeType },
     body: image,
   });
   if (!response.ok) throw new Error(`image upload -> ${response.status}`);
   return (await loops("POST", `/uploads/${emailAssetId}/complete`)).finalUrl;
 }
 
-async function draft({ record: post, coverImage }) {
-  const imageUrl = coverImage && (await uploadCover(coverImage));
+async function draft({ record: post, emailImage }) {
+  const imageUrl = emailImage && (await uploadImage(emailImage));
   const campaign = await loops("POST", "/campaigns", {
     name: campaignName(post),
   });
@@ -184,7 +179,7 @@ async function main() {
   if (argv[2] === "--print") {
     const found = documents.find((d) => d.record.path === `/posts/${argv[3]}/`);
     if (!found) throw new Error(`no post with slug "${argv[3]}"`);
-    console.log(renderEmail(found.record, found.coverImage?.path));
+    console.log(renderEmail(found.record, found.emailImage?.path));
     return;
   }
 
