@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "byk-stats",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  // Only this one path of the blog. The same as statsPath in src/config.mjs.
+  "routes": [{ "pattern": "byk.im/hello", "zone_name": "byk.im" }],
+  "observability": { "enabled": true },
+}

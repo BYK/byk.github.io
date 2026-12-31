@@ -2,6 +2,7 @@
  * Fills /photos from the Worker in workers/photos: every album, or one with ?album=<name>.
  * Because the list comes from there, new albums show up without building the blog again.
  */
+import { count } from "./analytics";
 import { setUpComments } from "./photo-comments";
 import { setUpStage } from "./photo-stage";
 
@@ -59,7 +60,8 @@ export async function showPhotos(root: HTMLElement) {
     else await showAlbums(root, origin, top);
     message.hidden = true;
   } catch (error) {
-    console.error(error);
+    if (!(error instanceof Response)) console.error(error);
+    else if (error.status !== 404) console.error(`${error.url} answered ${error.status}`);
     if (slug) setHeading(root, "Photos");
     message.textContent =
       error instanceof Response && error.status === 404
@@ -175,7 +177,10 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string, top: n
     },
     share: (status, index, restore) =>
       shareLink(status, title, `${origin}/${slug}/${photos[index].id}`, restore),
-    shown: (index) => comments.show(photos[index].id),
+    shown(index) {
+      comments.show(photos[index].id);
+      count("photo_view", { photo: photos[index].id });
+    },
     closed(index) {
       // The viewer may have moved past what has been added to the page so far.
       grid.growTo(index + 1);

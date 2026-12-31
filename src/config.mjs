@@ -12,6 +12,11 @@ export default {
   photos: "https://photos.byk.im",
   // Stores and serves comments. See workers/comments.
   comments: "https://comments.byk.im",
+  // Page views, errors and page speed, in Sentry. Paste the project's DSN here to turn them on.
+  sentryDsn: "",
+  // Where on this site the browser sends them, so that ad blockers leave them alone. The Worker
+  // in workers/stats answers here, and its wrangler.jsonc has the same path.
+  statsPath: "/hello",
   // Lets Chrome confirm commenters' email addresses. See workers/comments/README.md.
   // Runs out on 2 March 2027.
   chromeTrialToken:

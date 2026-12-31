@@ -12,9 +12,10 @@
     "publish:standard-site": "node scripts/publish-standard-site.mjs"
   },
   "dependencies": {
-    "@astrojs/mdx": "^7.0.8",
     "@astrojs/markdown-remark": "^7.3.1",
+    "@astrojs/mdx": "^7.0.8",
     "@astrojs/rss": "^4.0.19",
+    "@sentry/browser": "^11.30.0",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.3",
     "astro": "^7.4.7",

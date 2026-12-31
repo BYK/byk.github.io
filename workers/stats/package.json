@@ -1,0 +1,21 @@
+{
+  "name": "byk-stats",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test worker.test.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@sentry/core": "^11.30.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.100.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd"
+    ]
+  }
+}

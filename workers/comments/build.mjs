@@ -10,6 +10,7 @@ const result = await build({
   format: "esm",
   target: "es2022",
   minify: true,
+  sourcemap: true, // makes errors in Sentry readable
   chunkNames: "[name]-[hash]",
   metafile: true,
 });
