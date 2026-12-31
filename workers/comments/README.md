@@ -64,6 +64,12 @@ Each way works once it is set up, and is left out until then:
   [origin trial](https://developer.chrome.com/origintrials/) for `https://byk.im`, and put the token in
   `chromeTrialToken` in `src/config.mjs` at the top of the repository.
 
+The browser remembers the address, and the site's email sign-up form shares it (`getEmail` and
+`setEmail` in `widget/email.ts`), so nobody types it twice. A remembered address proves nothing, so
+the comment still needs confirming. Somebody who has confirmed theirs can sign up for emails without a
+second link (`subscribe` in `src/people.ts`). The link that Loops sends for a sign-up can't confirm
+comments, because Loops doesn't tell the site which browser it was opened in.
+
 Unconfirmed comments that aren't approved within 90 days are deleted, and so are addresses that are
 no longer in use.
 

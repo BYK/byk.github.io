@@ -72,6 +72,13 @@ async function network(request) {
   }
   if (url.hostname === "app.loops.so") {
     assert.equal(request.headers.get("authorization"), "Bearer loops");
+    if (url.pathname === "/api/v1/contacts/update") {
+      assert.equal(request.method, "PUT");
+      const contact = await request.json();
+      net.contacts[contact.email] = { optInStatus: null, ...net.contacts[contact.email], ...contact };
+      return Response.json({ success: true });
+    }
+    if (url.pathname === "/api/v1/contacts/find") return Response.json([net.contacts[url.searchParams.get("email")]]);
     net.emails.push(await request.json());
     return Response.json({ success: true });
   }
@@ -244,7 +251,7 @@ after(() => mf.dispose());
 
 beforeEach(async () => {
   net = {
-    lookups: {}, emails: [], gravatars: [], issuerKey: newKeys(), account: {}, flow: null,
+    lookups: {}, emails: [], contacts: {}, gravatars: [], issuerKey: newKeys(), account: {}, flow: null,
     calls: [], notified: [], backlinks: [], shares: {}, posts: {}, threads: {}, down: new Set(),
     accounts: {
       [OWNER]: { handle: "byk.im" },
@@ -910,6 +917,18 @@ async function provider(email, account, holder = newKeys("ES384")) {
   const kb = holder.sign({ typ: "kb+jwt" }, { aud: "https://byk.im", iat: Math.floor(Date.now() / 1000), nonce, sd_hash });
   return (await send("/email/confirm", { proof: `${token}~${kb}`, nonce })).body.session?.email;
 }
+
+test("a confirmed address can sign up for emails without confirming again", async () => {
+  delegate("mail.example");
+  const signUp = (token) => send("/email/subscribe", { email: "eve@mail.example", source: "/posts/a" }, token);
+  assert.equal((await signUp()).status, 401);
+  assert.deepEqual(net.contacts, {});
+  const { session } = (await send("/email/confirm", await proof("ann@mail.example"))).body;
+  assert.deepEqual((await signUp(session.token)).body, { subscribed: true });
+  assert.deepEqual(net.contacts, { "ann@mail.example": { optInStatus: null, email: "ann@mail.example", subscribed: true, source: "/posts/a" } });
+  net.contacts["ann@mail.example"].optInStatus = "pending";
+  assert.deepEqual((await signUp(session.token)).body, { subscribed: false });
+});
 
 test("Google and Microsoft vouch only for addresses that are theirs to vouch for", async () => {
   const mx = (domain, host) => { net.lookups[domain] = [{ type: 15, data: `10 ${host}` }]; };

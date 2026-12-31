@@ -173,6 +173,29 @@ export async function postAsGuest(env: Env, request: Request, body: any): Promis
   };
 }
 
+/**
+ * Sign somebody up for emails about new posts. They have confirmed their address here, so Loops
+ * doesn't have to ask them again. False if Loops still wants to.
+ */
+export async function subscribe(env: Env, request: Request, body: any): Promise<boolean> {
+  const { email } = await mustBeSignedIn(env, request);
+  if (!env.LOOPS_API_KEY) return false;
+  const loops = async (path: string, init: RequestInit) => {
+    const res = await fetch(`https://app.loops.so/api/v1/contacts/${path}`, {
+      ...init,
+      headers: { authorization: `Bearer ${env.LOOPS_API_KEY}`, "content-type": "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`Loops: HTTP ${res.status} ${await res.text()}`);
+    return (await res.json()) as any;
+  };
+  const source = typeof body.source === "string" && body.source ? body.source.slice(0, 200) : "comments";
+  await loops("update", { method: "PUT", body: JSON.stringify({ email, subscribed: true, source }) });
+  // An earlier sign-up from the form may still be waiting for its own confirmation.
+  const [contact] = await loops(`find?${new URLSearchParams({ email })}`, {});
+  return contact?.subscribed === true && !["pending", "rejected"].includes(contact.optInStatus);
+}
+
 /** For people who would rather have an email than sign in to their provider. */
 export async function emailInstead(env: Env, body: any) {
   const comment = await env.DB.prepare("SELECT did, subject FROM comments WHERE uri = ?")
