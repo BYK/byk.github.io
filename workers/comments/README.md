@@ -1,8 +1,9 @@
 # comments.byk.im
 
-The Cloudflare Worker behind the comments on blog posts, photo albums and photos. Each comment is
-a record in the commenter's own atproto (Bluesky) account, attached to the page's
-[standard.site](https://standard.site) document. The Worker keeps a cache of the ones for this site, decides which to show, and serves the widget (`widget/`) to every page.
+The Cloudflare Worker behind the comments on blog posts, photo albums and photos. Comments
+are attached to the page's [standard.site](https://standard.site) document. People with an atproto
+(Bluesky) account keep theirs as records in that account. Everybody else can comment with a name and
+an email address, and those comments live in this Worker's database. The Worker keeps a cache of the ones for this site, decides which to show, and serves the widget (`widget/`) to every page.
 
 ## Record types
 
@@ -19,6 +20,52 @@ a record in the commenter's own atproto (Bluesky) account, attached to the page'
   garden.msg has nothing for that yet.
 - The record names are shared, so any site you sign in to for comments could post one as you
   elsewhere. That is the price of comments that other apps can show.
+
+## People without an atproto account
+
+They give a name and an email address, which is never shown. The comment is saved right away and
+always waits for approval at first. Then they can confirm that the address is theirs:
+
+- Until they do, approving covers that one comment only, because anybody can type any address.
+- Once they have, they can delete their comments, their Gravatar picture shows, and approving them
+  covers what they write from then on. Comments that used the address before are listed, and they say
+  which ones they wrote. The others are deleted.
+- The email also has a way to say "this wasn't me", which deletes the comments and stops the emails.
+
+There is one kind of proof, from the
+[Email Verification Protocol](https://datatracker.ietf.org/doc/draft-hardt-email-verification/), and
+several ways to get it. `widget/email.ts` is the shim that makes them look the same:
+
+| Address | How it is confirmed |
+| --- | --- |
+| Gmail, in Chrome | Chrome does it while the comment is posted, if the site is in Chrome's trial |
+| Gmail and Google Workspace | Signing in with Google |
+| Outlook, Hotmail, Live, MSN and Microsoft 365 | Signing in with Microsoft |
+| Anything else, or if they prefer | A link in an email |
+
+Mail servers (MX records) only suggest which provider to try. The provider then has to vouch for
+that exact address, by the rules in `owns` in `src/providers.ts`. If it can't, a link is offered.
+
+Each way works once it is set up, and is left out until then:
+
+- **Google**: in the [Google Cloud console](https://console.cloud.google.com/auth/clients), make an
+  OAuth client of type "Web application" with the redirect URI
+  `https://comments.byk.im/email/callback`. Then
+  `npx wrangler secret put GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+- **Microsoft**: in the [Entra admin center](https://entra.microsoft.com), register an application for
+  accounts in any directory and personal Microsoft accounts, with the same redirect URI (platform
+  "Web"). Under "Token configuration", add the optional ID token claim `email`. Add
+  `xms_edov` too, in the app manifest, or Microsoft 365 addresses get a link instead. Then set the
+  secrets `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
+- **Email**: in Loops, publish a transactional email with the data variables `link` and `page`. Put its
+  id in `LOOPS_TEMPLATE` in `wrangler.jsonc`, and an API key in the secret `LOOPS_API_KEY`. At most 50 are sent
+  a day, and one per address.
+- **Chrome**: join the Email Verification
+  [origin trial](https://developer.chrome.com/origintrials/) for `https://byk.im`, and put the token in
+  `chromeTrialToken` in `src/config.mjs` at the top of the repository.
+
+Unconfirmed comments that aren't approved within 90 days are deleted, and so are addresses that are
+no longer in use.
 
 ## Pages and their documents
 
@@ -50,8 +97,13 @@ Sign in as `byk.im` at <https://byk.im/comments/>. Someone's first comment waits
 the person lets them post freely from then on, on the blog and the gallery alike.
 
 Approvals, hides and blocks are records in the owner's account. That is why there is no admin
-password, and why the database can be rebuilt from scratch. They are public, like everything on
-atproto. So are hidden comments: this controls what the site shows, not what exists.
+password. They are public, like everything on atproto, and so are hidden comments from atproto
+accounts: this controls what the site shows, not what exists.
+
+Comments from people without an account are different. Before approval only the owner can read them.
+The owner's browser shows who it is with a short-lived record in the owner's account (`src/owner.ts`).
+They also exist nowhere else, so the `comments` and `people` tables can't be rebuilt.
+Everything else in the database can.
 
 ## Deploy
 

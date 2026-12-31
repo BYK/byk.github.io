@@ -12,6 +12,8 @@ export default {
   photos: "https://photos.byk.im",
   // Stores and serves comments. See workers/comments.
   comments: "https://comments.byk.im",
+  // Lets Chrome confirm commenters' email addresses. See workers/comments/README.md.
+  chromeTrialToken: "",
   social: {
     facebook: "https://www.facebook.com/madBYK/",
     github: "https://github.com/BYK",

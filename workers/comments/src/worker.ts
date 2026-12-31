@@ -21,10 +21,25 @@ import {
 } from "./atproto";
 import { avatar } from "./avatars";
 import { POST, findPosts, type Post } from "./bluesky";
-import { Refused, STATUS, ownPage, type Env } from "./common";
+import { Refused, STATUS, guestComment, guestPerson, ownPage, type Env } from "./common";
 import { clientMetadata, finishConnecting, isConnected, keepAlive, startConnecting } from "./connect";
+import { newNonce } from "./evp";
 import { findNotes, isNote, noteText, notedPage, readQuote, type Quote } from "./margin";
+import { isOwner, unlock } from "./owner";
 import { recheckPages, recordPages, threadPage } from "./pages";
+import {
+  MAX_PENDING_PER_PERSON,
+  MAX_TEXT,
+  claim,
+  confirmEmail,
+  deleteOwn,
+  emailInstead,
+  forgetOld,
+  postAsGuest,
+  refuse,
+  signOut,
+} from "./people";
+import { finishCheck, startCheck } from "./providers";
 
 interface Comment {
   uri: string;
@@ -35,12 +50,11 @@ interface Comment {
   text: string;
   created_at: string;
   quote: string | null;
+  name: string | null;
 }
 
 type Status = "shown" | "pending" | "hidden";
 
-const MAX_TEXT = 3000;
-const MAX_PENDING_PER_PERSON = 5;
 const SYNC_INTERVAL = 10 * 60_000;
 // Checking one comment takes up to four requests; the free plan allows 50.
 const SYNC_BATCH = 5;
@@ -50,7 +64,7 @@ const SHARED_INTERVAL = 15 * 60_000;
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST",
-  "access-control-allow-headers": "content-type",
+  "access-control-allow-headers": "authorization, content-type",
   "access-control-max-age": "86400",
 };
 
@@ -58,9 +72,10 @@ const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: { ...CORS, "cache-control": "no-store" } });
 
 // Comments and Bluesky posts side by side. Both have the columns that STATUS and FIELDS use.
-const EVERYTHING = `(SELECT uri, did, handle, subject, parent, text, created_at, quote FROM comments
-  UNION ALL SELECT uri, did, handle, subject, parent, text, created_at, NULL FROM posts)`;
+const EVERYTHING = `(SELECT uri, did, handle, subject, parent, text, created_at, quote, name FROM comments
+  UNION ALL SELECT uri, did, handle, subject, parent, text, created_at, NULL, NULL FROM posts)`;
 const FIELDS = "c.uri, c.did, c.handle, c.subject, c.parent, c.text, c.created_at";
+const OURS = "c.quote, c.name";
 
 /** The passage is stored as JSON. */
 const withQuote = <T extends { quote: string | null }>(c: T) => ({
@@ -102,6 +117,9 @@ async function ingest(env: Env, at: AtUri, page?: unknown): Promise<Status | "go
   const quote = subject && readQuote(record.target, subject);
   const created = Date.parse(String(record.createdAt));
   const parent = parseAtUri(record.replyTo);
+  // garden.msg can only reply to records, so a reply to a comment that lives here points at its address.
+  const source = (record.target as any)?.source;
+  const guest = String(source).startsWith(guestComment(env, "")) ? (source as string) : null;
   const problem = !subject
     ? "This comment is not for a page on this site."
     : !text || text.length > MAX_TEXT
@@ -140,7 +158,7 @@ async function ingest(env: Env, at: AtUri, page?: unknown): Promise<Status | "go
       subject,
       parent && (parent.collection === env.COLLECTION || isNote(env, parent.collection))
         ? parent.uri
-        : null,
+        : guest,
       text,
       // Authors choose their own dates, so at least keep them out of the future.
       new Date(Math.min(created, Date.now())).toISOString(),
@@ -283,10 +301,16 @@ const canHide = (env: Env, collection: string) =>
 function parseDecision(env: Env, collection: string, record: Record<string, unknown>) {
   const { action } = record;
   const target = collection === env.OVERRIDES ? record.subject : record.target;
+  const comment = String(target).startsWith(guestComment(env, ""));
+  // Anybody could use an unconfirmed address, so trusting it is out of the question.
+  const confirmed = String(target).startsWith(guestPerson(env, "", true));
+  const person = confirmed || String(target).startsWith(guestPerson(env, "", false));
   const valid =
     collection === env.OVERRIDES
       ? action === "hide" && canHide(env, parseAtUri(target)?.collection ?? "")
-      : (action === "trust" || action === "block") && isDid(target);
+      : comment
+        ? action === "hide" || action === "show"
+        : (action === "trust" && (isDid(target) || confirmed)) || (action === "block" && (isDid(target) || person));
   return valid ? { action: action as string, target: target as string } : null;
 }
 
@@ -329,7 +353,7 @@ async function reconcileDecisions(env: Env) {
 /** Notice edits, deletions, closed accounts and changed handles. */
 async function recheckOldest(env: Env) {
   const { results } = await env.DB.prepare(
-    "SELECT uri, subject FROM comments ORDER BY checked_at LIMIT ?",
+    "SELECT uri, subject FROM comments WHERE uri LIKE 'at://%' ORDER BY checked_at LIMIT ?",
   )
     .bind(RECHECK_BATCH)
     .all<{ uri: string; subject: string }>();
@@ -346,6 +370,11 @@ async function recheckOldest(env: Env) {
     }
   }
 }
+
+const readJson = async (request: Request): Promise<any> => {
+  const body = await request.json().catch(() => null);
+  return body && typeof body === "object" ? body : {};
+};
 
 async function readBody(request: Request): Promise<{ at: AtUri; page?: unknown }> {
   const body = (await request.json().catch(() => null)) as { uri?: unknown; page?: unknown } | null;
@@ -368,6 +397,15 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     (await env.LIMITER.limit({ key: request.headers.get("cf-connecting-ip") ?? "" })).success;
 
   if (request.method === "GET" && url.pathname.startsWith("/avatar/")) return avatar(env, ctx, url);
+  if (request.method === "GET" && url.pathname.startsWith("/c/")) {
+    const subject = await env.DB.prepare("SELECT subject FROM comments WHERE uri = ?")
+      .bind(env.ORIGIN + url.pathname)
+      .first<string>("subject");
+    return subject ? Response.redirect(`${subject}#comments`, 302) : json({ error: "Not found" }, 404);
+  }
+  if (url.pathname.startsWith("/email/") || url.pathname === "/owner") {
+    if (!(await allowed())) throw new Refused("Too many requests, try again shortly.", 429);
+  }
   switch (route) {
     case "GET /comments": {
       const subject = ownPage(env, url.searchParams.get("subject"));
@@ -380,7 +418,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       });
       const open = page === subject;
       const { results } = await env.DB.prepare(
-        `SELECT ${FIELDS}, c.quote, ${STATUS} AS status FROM comments c
+        `SELECT ${FIELDS}, ${OURS}, ${STATUS} AS status FROM comments c
          WHERE c.subject = ?2 ORDER BY c.created_at`,
       )
         .bind(env.OWNER_DID, subject)
@@ -444,21 +482,62 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return json({ status });
     }
 
-    // Everything in here is already public in the accounts it came from.
+    // For people without an atproto account. See people.ts.
+    case "GET /email/nonce":
+      return json({ nonce: await newNonce(env) });
+    case "POST /email/comment": {
+      const body = await readJson(request);
+      // A field that people can't see. Only a robot fills it in, and it may think it succeeded.
+      if (body.website) return json({ status: "pending" });
+      const { status, uri, subject, name, text, answer } = await postAsGuest(env, request, body);
+      if (status === "shown") ctx.waitUntil(recordPages(env));
+      else if (status === "pending") ctx.waitUntil(notify(env, name, subject, text));
+      return json({ uri, ...answer });
+    }
+    case "GET /email/start":
+      return startCheck(env, url.searchParams);
+    case "GET /email/callback":
+      return finishCheck(env, url.searchParams);
+    case "POST /email/link":
+      return json(await emailInstead(env, await readJson(request)));
+    case "POST /email/confirm":
+      return json(await confirmEmail(env, await readJson(request)));
+    case "POST /email/claim":
+      await claim(env, request, await readJson(request));
+      ctx.waitUntil(recordPages(env));
+      return json({ ok: true });
+    case "POST /email/refuse":
+      await refuse(env, await readJson(request));
+      return json({ ok: true });
+    case "POST /email/delete":
+      await deleteOwn(env, request, await readJson(request));
+      return json({ ok: true });
+    case "POST /email/signout":
+      await signOut(env, request);
+      return json({ ok: true });
+    case "POST /owner":
+      await unlock(env, await readJson(request));
+      return json({ ok: true });
+
+    // Comments from atproto accounts are public anyway. The others are for the owner only.
     case "GET /queue": {
+      const everything = await isOwner(env, request);
+      const visible = everything ? "1" : "c.uri LIKE 'at://%'";
       const pending = await env.DB.prepare(
-        `SELECT ${FIELDS}, c.quote FROM ${EVERYTHING} c WHERE ${STATUS} = 'pending'
+        `SELECT ${FIELDS}, ${OURS} FROM ${EVERYTHING} c WHERE ${STATUS} = 'pending' AND ${visible}
          ORDER BY c.created_at DESC LIMIT 100`,
       )
         .bind(env.OWNER_DID)
         .all<Comment>();
       const decisions = await env.DB.prepare(
-        `SELECT d.uri, d.action, d.target, MAX(c.handle) AS handle, MAX(c.text) AS text
+        `SELECT d.uri, d.action, d.target, MAX(c.handle) AS handle, MAX(c.name) AS name, MAX(c.text) AS text
          FROM decisions d LEFT JOIN ${EVERYTHING} c ON c.uri = d.target OR c.did = d.target
+         WHERE ${everything ? "1" : "d.target NOT LIKE 'http%'"}
          GROUP BY d.uri ORDER BY d.uri DESC LIMIT 200`,
       ).all();
       return json({
         ...settings,
+        everything,
         connected: await isConnected(env),
         pending: pending.results.map(withQuote),
         decisions: decisions.results,
@@ -511,6 +590,7 @@ export default {
       (async () => {
         await reconcileDecisions(env).catch((error) => console.warn("decisions", error));
         await recheckOldest(env);
+        await forgetOld(env).catch((error) => console.warn("forget", error));
         await keepAlive(env).catch((error) => console.warn("session", error));
         if (!(await recordPages(env))) await recheckPages(env);
       })(),

@@ -4,9 +4,10 @@
  * may change, or start out empty, and the subject goes last. Fires "commentschange" with { subject, count }.
  * Bluesky posts that link to the page are listed below the comments, and included in the count.
  * With passages="selector", readers can also comment on a passage of the text in that element.
- * <site-comments-queue> finishes sign-in and is where the owner moderates.
+ * <site-comments-queue> finishes sign-in, confirms email addresses, and is where the owner moderates.
  */
 import type { Account } from "./auth";
+import * as mail from "./email";
 import { Passages, type Quote } from "./passages";
 import css from "./style";
 
@@ -19,6 +20,7 @@ interface Comment {
   text: string;
   created_at: string;
   quote?: Quote | null;
+  name?: string | null;
 }
 interface Post extends Comment {
   likes: number;
@@ -35,6 +37,14 @@ interface Unsent {
   replyTo: Comment | null;
   sendUntil: number;
 }
+/** A comment on its way to wherever it is kept. */
+interface Draft {
+  subject: string;
+  thread: string;
+  text: string;
+  replyTo?: string;
+  target?: object;
+}
 interface Settings {
   owner: string;
   collection: string;
@@ -43,18 +53,42 @@ interface Settings {
 }
 interface Decision {
   uri: string;
-  action: "trust" | "block" | "hide";
+  action: "trust" | "block" | "hide" | "show";
   target: string;
   handle: string | null;
+  name: string | null;
   text: string | null;
+}
+interface Queue extends Settings {
+  pending: Comment[];
+  decisions: Decision[];
+  connected: boolean;
+  /** Whether it includes comments that only the owner may see. */
+  everything: boolean;
+}
+interface Confirmed {
+  session: mail.Guest;
+  /** Comments from elsewhere that used the same address. */
+  others: Comment[];
 }
 
 const API = new URL(import.meta.url).origin;
 const SIGNED_IN_KEY = "site-comments:did";
+const OWNER_KEY = "site-comments:owner";
+const NAME_KEY = "site-comments:name";
+const EMAIL_KEY = "site-comments:email";
 const MAX_TEXT = 3000;
 const BLUESKY = "https://bsky.social";
 /** How long signing in may take for the comment to still be posted by itself afterwards. */
 const SIGN_IN_TIME = 15 * 60_000;
+
+const EMAIL_ERRORS: Record<string, string> = {
+  expired: "That took too long. Please try again from the comments.",
+  cancelled: "Your address isn't confirmed, but your comment is still waiting for approval.",
+  different: "You signed in with another address than the one you commented with. Please try again with the same one.",
+  unsure: "That account can't confirm this address. Please ask for an email with a link instead.",
+  failed: "Your email provider didn't confirm the address. Please try again, or ask for an email with a link.",
+};
 
 type Child = Node | string | false | null | undefined;
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -69,20 +103,18 @@ function h<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-async function api<T>(path: string, uri?: string, page?: string): Promise<T> {
-  const res = await fetch(
-    API + path,
-    uri === undefined
-      ? {}
-      : {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ uri, page }),
-        },
-  );
-  const body = await res.json();
-  if (!res.ok) throw new Error(body.error);
-  return body;
+async function api<T>(path: string, body?: object, token?: string): Promise<T> {
+  const res = await fetch(API + path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      ...(body && { "content-type": "application/json" }),
+      ...(token && { authorization: `Bearer ${token}` }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error);
+  return result;
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -91,13 +123,19 @@ const formatDate = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 /** A handle that doesn't check out is never shown as though it did. */
-const nameOf = (c: { handle: string | null; did?: string; target?: string }) =>
-  c.handle ? `@${c.handle}` : (c.did ?? c.target ?? "Unknown account");
+const nameOf = (c: { name?: string | null; handle: string | null; did?: string; target?: string }) =>
+  c.name ? c.name : c.handle ? `@${c.handle}` : (c.did ?? c.target ?? "Unknown account");
 
-const avatarOf = (c: { did: string; handle: string | null }) => {
-  const picture = h("img", { src: `${API}/avatar/${c.did}`, alt: "", loading: "lazy", width: 32, height: 32 });
-  picture.onerror = () => picture.remove();
-  return h("span", { class: "avatar", ariaHidden: "true" }, (c.handle ?? "?")[0].toUpperCase(), picture);
+/** People without an atproto account have a web address instead of a DID. */
+const isGuest = (did: string) => !did.startsWith("did:");
+const isUnconfirmed = (did: string) => did.startsWith(`${API}/p/u-`);
+
+const avatarOf = (c: Comment) => {
+  const initial = (c.name || c.handle || "?")[0].toUpperCase();
+  const picture = !isUnconfirmed(c.did) &&
+    h("img", { src: `${API}/avatar/${encodeURIComponent(c.did)}`, alt: "", loading: "lazy", width: 32, height: 32 });
+  if (picture) picture.onerror = () => picture.remove();
+  return h("span", { class: "avatar", ariaHidden: "true" }, initial, picture);
 };
 
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
@@ -177,10 +215,51 @@ abstract class Base extends HTMLElement {
 
   protected async decide(action: Decision["action"], target: string) {
     const { overrideCollection, decisionCollection } = this.settings!;
-    const uri = await (action === "hide"
+    const uri = await (action === "hide" && target.startsWith("at://")
       ? this.account!.create(overrideCollection, { action, subject: target })
       : this.account!.create(decisionCollection, { action, target }));
-    await api("/decisions", uri);
+    await api("/decisions", { uri });
+  }
+
+  /** Show the server that this is the owner. See src/owner.ts. */
+  private async unlock(): Promise<string> {
+    const secret = mail.newSecret();
+    const uri = await this.account!.create(this.settings!.decisionCollection, {
+      action: "session",
+      target: `sha256:${await mail.sha256(secret)}`,
+    });
+    try {
+      await api("/owner", { uri, secret });
+    } finally {
+      await this.account!.delete(uri);
+    }
+    localStorage.setItem(OWNER_KEY, secret);
+    return secret;
+  }
+
+  /** What is waiting, including what isn't public if the owner is asking. */
+  protected async loadQueue(): Promise<Queue> {
+    const queue = await api<Queue>("/queue", undefined, localStorage.getItem(OWNER_KEY) ?? undefined);
+    this.settings ??= queue;
+    if (queue.everything || !this.canModerate) return queue;
+    try {
+      return await api<Queue>("/queue", undefined, await this.unlock());
+    } catch (error) {
+      console.error("site-comments", error);
+      this.error = `Comments from people without an atproto account can't be shown. ${message(error)}`;
+      return queue;
+    }
+  }
+
+  protected moderation(c: Comment, moderate: (action: Decision["action"], target: string) => Promise<void>) {
+    return [
+      // Anybody can use an address that isn't confirmed, so approving covers this one comment.
+      isUnconfirmed(c.did)
+        ? this.button("Approve comment", () => moderate("show", c.uri))
+        : this.button("Approve person", () => moderate("trust", c.did)),
+      this.button("Hide", () => moderate("hide", c.uri)),
+      this.button("Block", () => moderate("block", c.did)),
+    ];
   }
 
   protected button(label: string, action: () => Promise<void>, kind = "link") {
@@ -227,7 +306,7 @@ abstract class Base extends HTMLElement {
       { class: "accounts" },
       h(
         "button",
-        { type: "button", class: "primary", disabled: this.busy, onclick: () => void signIn(BLUESKY) },
+        { type: "button", class: "secondary", disabled: this.busy, onclick: () => void signIn(BLUESKY) },
         this.busy ? "One moment…" : "Continue with Bluesky",
       ),
       other,
@@ -243,7 +322,10 @@ abstract class Base extends HTMLElement {
         "header",
         {},
         avatarOf(c),
-        h("a", { href: `https://bsky.app/profile/${c.did}`, rel: "nofollow ugc", class: "name" }, nameOf(c)),
+        isGuest(c.did)
+          ? h("span", { class: "name" }, nameOf(c))
+          : h("a", { href: `https://bsky.app/profile/${c.did}`, rel: "nofollow ugc", class: "name" }, nameOf(c)),
+        isUnconfirmed(c.did) && h("span", { class: "hint" }, "Email not confirmed"),
         c.did === this.settings?.owner && h("span", { class: "badge" }, "Author"),
         h("time", { dateTime: c.created_at }, formatDate(c.created_at)),
       ),
@@ -306,6 +388,12 @@ class SiteComments extends Base {
   private sendUntil = 0;
   private passages: Passages | null = null;
   private subject = "";
+  private guest = mail.getGuest();
+  private confirm = mail.getConfirm();
+  private name = localStorage.getItem(NAME_KEY) ?? "";
+  private email = localStorage.getItem(EMAIL_KEY) ?? "";
+  /** Makes Chrome's proof of an email address good for one comment. */
+  private proofNonce = "";
 
   static observedAttributes = ["subject"];
 
@@ -418,26 +506,28 @@ class SiteComments extends Base {
       new CustomEvent("commentschange", { bubbles: true, detail: { subject, count } }),
     );
     if (this.canModerate) {
-      const queue = await api<{ pending: Comment[] }>("/queue");
+      const queue = await this.loadQueue();
       this.waiting = queue.pending.filter((c) => c.subject === this.subject);
     }
   }
 
-  private async post() {
+  /** `write` puts the comment where its author keeps them, and says whether it is shown. */
+  private async post(write = this.writeRecord) {
     const { subject, thread, draft, quote, replyTo, unsent } = this;
     const text = draft.trim();
     if (!text) return;
     // The page may move on to another photo while this is being sent.
     const here = () => this.subject === subject;
     this.draft = "";
-    let uri: string;
+    let sent: Awaited<ReturnType<typeof write>>;
     try {
-      uri = await this.account!.create(this.settings!.collection, {
+      sent = await write.call(this, {
+        subject,
         thread,
-        textContent: text,
-        ...(replyTo && { replyTo: replyTo.uri }),
+        text,
+        replyTo: replyTo?.uri,
         // The same shape as a Margin note's target. See README.md.
-        ...(quote && { target: { source: subject, selector: { type: "TextQuoteSelector", ...quote } } }),
+        target: quote ? { source: subject, selector: { type: "TextQuoteSelector", ...quote } } : undefined,
       });
     } catch (error) {
       if (here()) this.draft = draft;
@@ -447,23 +537,62 @@ class SiteComments extends Base {
     if (here()) this.replyTo = this.quote = null;
     // From here the comment exists, so a problem must not look like a failed post.
     try {
-      const { status } = await api<{ status: string }>("/comments", uri, subject);
+      const status = await sent();
       if (!here()) return;
-      if (status === "pending") {
+      if (this.confirm) {
+        this.notice = "Thanks! Your comment will appear once it's approved.";
+      } else if (status === "pending") {
         this.notice =
           "Thanks! Your first comment here needs approving before it appears. After that, they appear straight away.";
       } else if (status === "hidden") {
-        this.notice = "Saved to your account, but it won't be shown on this site.";
+        this.notice = "Saved, but it won't be shown on this site.";
       }
       await this.refresh();
     } catch (error) {
-      this.error = `Saved to your account, but it isn't showing here yet. ${message(error)}`;
+      this.error = `Saved, but it isn't showing here yet. ${message(error)}`;
     }
   }
 
+  private async writeRecord({ subject, thread, text, replyTo, target }: Draft) {
+    const toRecord = replyTo?.startsWith("at://");
+    const uri = await this.account!.create(this.settings!.collection, {
+      thread,
+      textContent: text,
+      ...(toRecord && { replyTo }),
+      // Comments from people without an atproto account aren't records, but do have an address.
+      ...((target || (replyTo && !toRecord)) && { target: target ?? { source: replyTo } }),
+    });
+    return async () => (await api<{ status: string }>("/comments", { uri, page: subject })).status;
+  }
+
+  private writeAsGuest(extra: object) {
+    return async ({ subject, ...comment }: Draft) => {
+      const { name, email, guest } = this;
+      const { status, session, receipt, confirm, emailed } = await api<{
+        status: string;
+        session?: mail.Guest;
+        receipt?: string;
+        confirm?: mail.Confirm["method"];
+        emailed?: boolean;
+      }>("/email/comment", { ...comment, ...extra, page: subject, name, email }, guest?.token);
+      localStorage.setItem(NAME_KEY, name);
+      localStorage.setItem(EMAIL_KEY, email);
+      this.proofNonce = "";
+      if (session) mail.setGuest((this.guest = session));
+      if (receipt) mail.addReceipt(receipt);
+      this.confirm = receipt ? { method: confirm ?? null, receipt, email, emailed: Boolean(emailed) } : null;
+      mail.setConfirm(this.confirm);
+      return async () => status;
+    };
+  }
+
   private async deleteOwn(c: Comment) {
-    await this.account!.delete(c.uri);
-    await api("/comments", c.uri);
+    if (isGuest(c.did)) {
+      await api("/email/delete", { uri: c.uri }, this.guest!.token);
+    } else {
+      await this.account!.delete(c.uri);
+      await api("/comments", { uri: c.uri });
+    }
     await this.refresh();
   }
 
@@ -473,10 +602,10 @@ class SiteComments extends Base {
   }
 
   private comment(c: Comment, replyTo?: string) {
-    const mine = this.account?.did === c.did;
+    const mine = (this.account?.did ?? this.guest?.person) === c.did;
     const moderate = this.canModerate && !mine;
     // We only have permission for our own kind of record.
-    const ours = c.uri.split("/")[3] === this.settings?.collection;
+    const ours = isGuest(c.did) || c.uri.split("/")[3] === this.settings?.collection;
     return this.body(
       c,
       [
@@ -562,10 +691,99 @@ class SiteComments extends Base {
     );
   }
 
+  private guestForm() {
+    const field = (label: string, key: "name" | "email", props: Partial<HTMLInputElement>) => {
+      const input = h("input", { name: key, value: this[key], required: true, disabled: this.busy, ...props });
+      input.oninput = () => {
+        this[key] = input.value;
+      };
+      return h("label", {}, h("span", {}, label), input);
+    };
+    const { guest } = this;
+    const website = h("input", { name: "website", tabIndex: -1, autocomplete: "off" });
+    const form = h(
+      "form",
+      { class: "guest" },
+      field("Name", "name", { autocomplete: "name", maxLength: 60 }),
+      !guest && field("Email (never shown)", "email", { type: "email", autocomplete: "email" }),
+      h("div", { class: "trap", ariaHidden: "true" }, website),
+      h("button", { type: "submit", class: "primary", disabled: this.busy }, this.busy ? "One moment…" : "Post comment"),
+      guest &&
+        this.button("Sign out", async () => {
+          mail.setGuest(null);
+          this.guest = null;
+          await api("/email/signout", {}, guest.token);
+        }),
+    );
+    let proof: HTMLInputElement | null = null;
+    if (!guest && mail.isNative()) {
+      const add = () => {
+        proof ??= form.appendChild(mail.proofField(this.proofNonce));
+      };
+      if (this.proofNonce) add();
+      else {
+        form.addEventListener(
+          "focusin",
+          () =>
+            void api<{ nonce: string }>("/email/nonce").then(({ nonce }) => {
+              this.proofNonce = nonce;
+              add();
+            }, console.error),
+          { once: true },
+        );
+      }
+    }
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      // Chrome fills the proof in around now, if it has one.
+      if (proof && !proof.value) await new Promise((resolve) => setTimeout(resolve));
+      const { proofNonce: nonce } = this;
+      const extra = { website: website.value, ...(proof?.value && { proof: proof.value, nonce }) };
+      void this.run(() => this.post(this.writeAsGuest(extra)));
+    };
+    return h(
+      "div",
+      { class: "who" },
+      guest && h("p", { class: "hint" }, `Commenting as ${guest.email}, which is never shown.`),
+      form,
+      !guest && h("p", { class: "or" }, "or"),
+      !guest &&
+        this.signInForm(
+          () => `atproto repo:${this.settings!.collection}?action=create&action=delete`,
+          () => this.saveDraft({ ...this.unsent, sendUntil: Date.now() + SIGN_IN_TIME }),
+        ),
+    );
+  }
+
+  /** Shown after commenting with an address that isn't confirmed yet. */
+  private confirmation() {
+    const { confirm } = this;
+    if (!confirm || this.account || this.guest) return null;
+    const { method, email, emailed, receipt } = confirm;
+    const why = "Then your picture can be shown, and you can delete your comments.";
+    const provider = method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : null;
+    if (!provider && !emailed) return null;
+    return h(
+      "div",
+      { class: "notice" },
+      h("p", {}, emailed ? `We sent a link to ${email}. Open it to confirm the address is yours. ${why}` : `Is ${email} yours? Confirm it. ${why}`),
+      !emailed &&
+        h(
+          "div",
+          { class: "row" },
+          this.button(`Confirm with ${provider}`, () => mail.startCheck(API, email), "secondary"),
+          this.button("Email me a link instead", async () => {
+            const answer = await api<{ emailed: boolean }>("/email/link", { receipt });
+            if (!answer.emailed) throw new Error("We can't send an email right now. Your comment is still waiting for approval.");
+            mail.setConfirm((this.confirm = { ...confirm, emailed: true }));
+          }),
+        ),
+    );
+  }
+
   private composer() {
     if (!this.settings) return null;
     if (!this.open) return h("p", { class: "hint" }, "This page isn't open for comments yet.");
-    const { collection } = this.settings;
     const area = h("textarea", {
       value: this.draft,
       maxLength: MAX_TEXT,
@@ -607,19 +825,23 @@ class SiteComments extends Base {
             this.button(this.busy ? "Posting…" : "Post comment", () => this.post(), "primary"),
             this.button("Sign out", async () => {
               await this.account!.signOut();
+              localStorage.removeItem(OWNER_KEY);
               this.account = null;
               this.waiting = [];
             }),
           )
-        : this.signInForm(
-            () => `atproto repo:${collection}?action=create&action=delete`,
-            () => this.saveDraft({ ...this.unsent, sendUntil: Date.now() + SIGN_IN_TIME }),
-          ),
+        : this.guestForm(),
       !this.account &&
+        !this.guest &&
         h(
-          "p",
-          { class: "hint" },
-          "Your comment is posted once you've signed in. It is public and stored in your own account, so you can delete it at any time.",
+          "details",
+          {},
+          h("summary", {}, "Where does my comment go?"),
+          h(
+            "p",
+            { class: "hint" },
+            "With an email address, it is kept by this site. Your address is never shown. It is used to confirm that you are you, and for your Gravatar picture. With Bluesky or another atproto account, your comment is stored in that account, and is public there.",
+          ),
         ),
     );
   }
@@ -635,16 +857,13 @@ class SiteComments extends Base {
             { class: "waiting" },
             h("h3", {}, "Waiting for approval"),
             ...this.waiting.map((c) =>
-              this.body(c, [
-                this.button("Approve person", () => this.moderate("trust", c.did)),
-                this.button("Hide", () => this.moderate("hide", c.uri)),
-                this.button("Block", () => this.moderate("block", c.did)),
-              ]),
+              this.body(c, this.moderation(c, (action, target) => this.moderate(action, target))),
             ),
           )
         : this.pending > 0 &&
           h("p", { class: "hint" }, `${this.pending} waiting for approval`),
       this.messages(),
+      this.confirmation(),
       this.composer(),
       this.onBluesky(),
     ];
@@ -655,8 +874,95 @@ class SiteCommentsQueue extends Base {
   private pending: Comment[] = [];
   private decisions: Decision[] = [];
   private connected = true;
+  /** A link from an email, before anyone has said that they want to use it. */
+  private link = "";
+  private confirmed: Confirmed | null = null;
+  private done = "";
+
+  /** Somebody is here to confirm an email address, not to moderate. */
+  private async confirmEmail(): Promise<boolean> {
+    const answer = new URLSearchParams(location.hash.slice(1));
+    const [proof, link, error] = ["proof", "link", "error"].map((name) => answer.get(`email-${name}`));
+    if (!proof && !link && !error) return false;
+    history.replaceState(null, "", location.pathname + location.search);
+    if (link) {
+      this.link = link;
+    } else if (error) {
+      this.done = EMAIL_ERRORS[error] ?? EMAIL_ERRORS.failed;
+    } else {
+      const back = mail.whereFrom();
+      try {
+        const { nonce } = await api<{ nonce: string }>("/email/nonce");
+        await this.finishEmail({ proof: await mail.finishProof(proof!, nonce), nonce });
+        if (back && !this.confirmed!.others.length) location.replace(back);
+      } catch (error) {
+        console.error("site-comments", error);
+        this.done = message(error);
+      }
+    }
+    return true;
+  }
+
+  private async finishEmail(how: object) {
+    this.confirmed = await api<Confirmed>("/email/confirm", { ...how, receipts: mail.getReceipts() });
+    mail.setGuest(this.confirmed.session);
+    mail.setConfirm(null);
+    mail.clearReceipts();
+    this.link = "";
+  }
+
+  private emailView(): Child[] | null {
+    const back = mail.whereFrom();
+    const goBack = back && h("p", {}, h("a", { href: back, class: "page" }, "Go back to the comments"));
+    if (this.done) return [h("h2", {}, "Your email address"), h("p", {}, this.done), goBack];
+    if (this.link) {
+      return [
+        h("h2", {}, "Was this you?"),
+        h("p", {}, "Someone commented on this site with your email address. If it was you, confirm it to manage your comments."),
+        this.messages(),
+        h(
+          "div",
+          { class: "row" },
+          this.button("Yes, it was me", () => this.finishEmail({ link: this.link }), "primary"),
+          this.button("No, delete it and don't use my address", async () => {
+            await api("/email/refuse", { link: this.link });
+            this.done = "Done. Those comments are deleted, and your address won't be used here unless you confirm it yourself.";
+          }),
+        ),
+      ];
+    }
+    if (!this.confirmed) return null;
+    const { others, session } = this.confirmed;
+    if (!others.length) {
+      return [h("h2", {}, "Thanks, that's confirmed"), h("p", {}, `You can now comment as ${session.email} in this browser.`), goBack];
+    }
+    const boxes = others.map((c) => h("input", { type: "checkbox", checked: true, value: c.uri }));
+    return [
+      h("h2", {}, "Are these yours?"),
+      h("p", {}, "These comments used your address before you confirmed it. Untick any that you didn't write, and they will be deleted."),
+      ...others.map((c, i) =>
+        h(
+          "label",
+          { class: "claim" },
+          boxes[i],
+          h("span", {}, h("b", {}, nameOf(c)), ` on ${new URL(c.subject).pathname}`, h("span", { class: "text" }, c.text)),
+        ),
+      ),
+      this.messages(),
+      this.button(
+        "Save",
+        async () => {
+          const pick = (mine: boolean) => boxes.filter((box) => box.checked === mine).map((box) => box.value);
+          await api("/email/claim", { mine: pick(true), notMine: pick(false) }, session.token);
+          this.confirmed = { session, others: [] };
+        },
+        "primary",
+      ),
+    ];
+  }
 
   protected async load() {
+    if (await this.confirmEmail()) return;
     const auth = await import("./auth");
     try {
       this.account = await auth.finishSignIn(API, this.metadata);
@@ -671,9 +977,7 @@ class SiteCommentsQueue extends Base {
   }
 
   private async refresh() {
-    const { pending, decisions, connected, ...settings } = await api<
-      Settings & { pending: Comment[]; decisions: Decision[]; connected: boolean }
-    >("/queue");
+    const { pending, decisions, connected, ...settings } = await this.loadQueue();
     Object.assign(this, { pending, decisions, connected, settings });
   }
 
@@ -684,11 +988,13 @@ class SiteCommentsQueue extends Base {
 
   private async undo(decision: Decision) {
     await this.account!.delete(decision.uri);
-    await api("/decisions", decision.uri);
+    await api("/decisions", { uri: decision.uri });
     await this.refresh();
   }
 
   protected view(): Child[] {
+    const email = this.emailView();
+    if (email) return email;
     if (!this.settings) return [this.messages()];
     if (!this.canModerate) {
       const { collection, overrideCollection, decisionCollection } = this.settings;
@@ -702,7 +1008,7 @@ class SiteCommentsQueue extends Base {
         ),
       ];
     }
-    const labels = { trust: "Approved", block: "Blocked", hide: "Hidden" };
+    const labels = { trust: "Approved", block: "Blocked", hide: "Hidden", show: "Approved comment by" };
     return [
       h("h2", {}, "Waiting for approval"),
       this.messages(),
@@ -710,9 +1016,7 @@ class SiteCommentsQueue extends Base {
       ...this.pending.map((c) =>
         this.body(c, [
           h("a", { href: `${c.subject}#comments`, class: "page" }, new URL(c.subject).pathname),
-          this.button("Approve person", () => this.moderate("trust", c.did)),
-          this.button("Hide", () => this.moderate("hide", c.uri)),
-          this.button("Block", () => this.moderate("block", c.did)),
+          ...this.moderation(c, (action, target) => this.moderate(action, target)),
         ]),
       ),
       !this.connected &&
@@ -741,7 +1045,7 @@ class SiteCommentsQueue extends Base {
                 {},
                 h("b", {}, labels[d.action]),
                 ` ${nameOf(d)}`,
-                d.action === "hide" && d.text && h("q", {}, d.text.slice(0, 80)),
+                ["hide", "show"].includes(d.action) && d.text && h("q", {}, d.text.slice(0, 80)),
               ),
               this.button("Undo", () => this.undo(d)),
             ),
