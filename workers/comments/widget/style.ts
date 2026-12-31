@@ -22,6 +22,15 @@ ol ol { margin-left: 0.5rem; padding-left: 1.25rem; border-left: 2px solid var(-
 .badge { font-size: 0.8rem; font-weight: 700; padding: 0 0.5em; border-radius: 1em; background: var(--accent); color: var(--comments-accent-text, #000); }
 time, .hint, .replying { color: var(--muted); font-size: 0.875rem; }
 .text { margin: 0.25rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+blockquote { margin: 0.25rem 0; padding-left: 0.75rem; border-left: 3px solid var(--accent); color: var(--muted); font-size: 0.9375rem; overflow-wrap: anywhere; }
+blockquote button { all: unset; cursor: pointer; }
+blockquote button:hover { text-decoration: underline; }
+.select, .card {
+  position: absolute; margin: 0; z-index: 20; border: 1px solid var(--line);
+  background: var(--comments-background, Canvas); color: inherit; box-shadow: 0 4px 20px rgb(0 0 0 / 0.25);
+}
+.select { font-size: 0.9375rem; font-weight: 700; padding: 0.5rem 1rem; border-radius: 2rem; background: var(--button); color: var(--button-text); }
+.card { inset: auto; width: min(26rem, calc(100vw - 1rem)); max-height: 60vh; overflow: auto; border-radius: 12px; padding: 0.25rem 1.25rem; }
 .to { color: var(--muted); }
 .comment footer, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.25rem; }
 .waiting { margin-top: 1.5rem; padding: 1rem 1.25rem; border: 1px dashed var(--line); border-radius: 12px; }

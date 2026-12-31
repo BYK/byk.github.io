@@ -22,6 +22,7 @@ import {
 import { POST, findPosts, type Post } from "./bluesky";
 import { Refused, STATUS, ownPage, type Env } from "./common";
 import { clientMetadata, finishConnecting, isConnected, keepAlive, startConnecting } from "./connect";
+import { findNotes, isNote, noteText, notedPage, readQuote, type Quote } from "./margin";
 import { recheckPages, recordPages, threadPage } from "./pages";
 
 interface Comment {
@@ -32,6 +33,7 @@ interface Comment {
   parent: string | null;
   text: string;
   created_at: string;
+  quote: string | null;
 }
 
 type Status = "shown" | "pending" | "hidden";
@@ -55,9 +57,15 @@ const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: { ...CORS, "cache-control": "no-store" } });
 
 // Comments and Bluesky posts side by side. Both have the columns that STATUS and FIELDS use.
-const EVERYTHING = `(SELECT uri, did, handle, subject, parent, text, created_at FROM comments
-  UNION ALL SELECT uri, did, handle, subject, parent, text, created_at FROM posts)`;
+const EVERYTHING = `(SELECT uri, did, handle, subject, parent, text, created_at, quote FROM comments
+  UNION ALL SELECT uri, did, handle, subject, parent, text, created_at, NULL FROM posts)`;
 const FIELDS = "c.uri, c.did, c.handle, c.subject, c.parent, c.text, c.created_at";
+
+/** The passage is stored as JSON. */
+const withQuote = <T extends { quote: string | null }>(c: T) => ({
+  ...c,
+  quote: c.quote && (JSON.parse(c.quote) as Quote),
+});
 
 async function statusOf(env: Env, uri: string): Promise<Status | null> {
   return env.DB.prepare(`SELECT ${STATUS} AS status FROM comments c WHERE c.uri = ?2`)
@@ -70,7 +78,8 @@ async function statusOf(env: Env, uri: string): Promise<Status | null> {
  * the caller says it belongs, for pages we have not seen before.
  */
 async function ingest(env: Env, at: AtUri, page?: unknown): Promise<Status | "gone"> {
-  if (at.collection !== env.COLLECTION) throw new Refused("Not a comment on this site.");
+  const note = isNote(env, at.collection);
+  if (at.collection !== env.COLLECTION && !note) throw new Refused("Not a comment on this site.");
 
   let handle: string | null;
   let record: Record<string, unknown>;
@@ -84,8 +93,12 @@ async function ingest(env: Env, at: AtUri, page?: unknown): Promise<Status | "go
     return "gone";
   }
 
-  const subject = await threadPage(env, record.thread, page);
-  const text = typeof record.textContent === "string" ? record.textContent.trim() : "";
+  const subject = note
+    ? await notedPage(env, record.target)
+    : await threadPage(env, record.thread, page);
+  const said = note ? noteText(record) : record.textContent;
+  const text = typeof said === "string" ? said.trim() : "";
+  const quote = subject && readQuote(record.target, subject);
   const created = Date.parse(String(record.createdAt));
   const parent = parseAtUri(record.replyTo);
   const problem = !subject
@@ -114,21 +127,24 @@ async function ingest(env: Env, at: AtUri, page?: unknown): Promise<Status | "go
   }
 
   await env.DB.prepare(
-    `INSERT INTO comments (uri, did, handle, subject, parent, text, created_at, checked_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    `INSERT INTO comments (uri, did, handle, subject, parent, text, created_at, checked_at, quote)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
      ON CONFLICT (uri) DO UPDATE SET
-       handle = ?3, subject = ?4, parent = ?5, text = ?6, checked_at = ?8`,
+       handle = ?3, subject = ?4, parent = ?5, text = ?6, checked_at = ?8, quote = ?9`,
   )
     .bind(
       at.uri,
       at.did,
       handle,
       subject,
-      parent?.collection === env.COLLECTION ? parent.uri : null,
+      parent && (parent.collection === env.COLLECTION || isNote(env, parent.collection))
+        ? parent.uri
+        : null,
       text,
       // Authors choose their own dates, so at least keep them out of the future.
       new Date(Math.min(created, Date.now())).toISOString(),
       Date.now(),
+      quote && JSON.stringify(quote),
     )
     .run();
 
@@ -173,6 +189,12 @@ async function syncPage(env: Env, thread: string, subject: string) {
   const found = (page.records ?? [])
     .map((r: any) => parseAtUri(`at://${r.did}/${r.collection}/${r.rkey}`))
     .filter(Boolean) as AtUri[];
+  found.push(
+    ...(await findNotes(env, subject).catch((error) => {
+      console.warn("notes", subject, error);
+      return [];
+    })),
+  );
   if (!found.length) return;
 
   const { results } = await env.DB.prepare(
@@ -253,13 +275,16 @@ async function syncPosts(env: Env, subject: string) {
   }
 }
 
+const canHide = (env: Env, collection: string) =>
+  [env.COLLECTION, POST].includes(collection) || isNote(env, collection);
+
 /** Hiding a comment is a garden.msg override. Approving or blocking a person is our own record. */
 function parseDecision(env: Env, collection: string, record: Record<string, unknown>) {
   const { action } = record;
   const target = collection === env.OVERRIDES ? record.subject : record.target;
   const valid =
     collection === env.OVERRIDES
-      ? action === "hide" && [env.COLLECTION, POST].includes(parseAtUri(target)?.collection ?? "")
+      ? action === "hide" && canHide(env, parseAtUri(target)?.collection ?? "")
       : (action === "trust" || action === "block") && isDid(target);
   return valid ? { action: action as string, target: target as string } : null;
 }
@@ -353,7 +378,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       });
       const open = page === subject;
       const { results } = await env.DB.prepare(
-        `SELECT ${FIELDS}, ${STATUS} AS status FROM comments c
+        `SELECT ${FIELDS}, c.quote, ${STATUS} AS status FROM comments c
          WHERE c.subject = ?2 ORDER BY c.created_at`,
       )
         .bind(env.OWNER_DID, subject)
@@ -382,7 +407,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
         open,
         comments: results
           .filter((c) => c.status === "shown")
-          .map(({ status, ...comment }) => comment),
+          .map(({ status, ...comment }) => withQuote(comment)),
         pending: [...results, ...posts].filter((c) => c.status === "pending").length,
         bluesky: {
           likes: counted.reduce((sum, p) => sum + p.likes, 0),
@@ -420,7 +445,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     // Everything in here is already public in the accounts it came from.
     case "GET /queue": {
       const pending = await env.DB.prepare(
-        `SELECT ${FIELDS} FROM ${EVERYTHING} c WHERE ${STATUS} = 'pending'
+        `SELECT ${FIELDS}, c.quote FROM ${EVERYTHING} c WHERE ${STATUS} = 'pending'
          ORDER BY c.created_at DESC LIMIT 100`,
       )
         .bind(env.OWNER_DID)
@@ -433,7 +458,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return json({
         ...settings,
         connected: await isConnected(env),
-        pending: pending.results,
+        pending: pending.results.map(withQuote),
         decisions: decisions.results,
       });
     }

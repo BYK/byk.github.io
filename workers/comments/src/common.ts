@@ -6,6 +6,7 @@ export interface Env {
   COLLECTION: string;
   OVERRIDES: string;
   DECISIONS: string;
+  NOTES?: string;
   MODERATION_URL: string;
   BACKLINKS_URL?: string;
   BLUESKY_URL?: string;
@@ -44,4 +45,11 @@ export function ownPage(env: Env, value: unknown): string | null {
   const url = new URL(value);
   const sites = env.SITES.split(",").map((site) => site.trim());
   return sites.includes(url.origin) && url.origin + url.pathname === value ? value : null;
+}
+
+/** The same page, however the link was written. Query strings are usually tracking. */
+export function pageKey(value: unknown): string | null {
+  if (typeof value !== "string" || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  return url.host + url.pathname.replace(/\/+$/, "");
 }

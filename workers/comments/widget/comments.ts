@@ -3,9 +3,11 @@
  * The thread is the page's standard.site document, by default the one the page links to. Both
  * may change, or start out empty, and the subject goes last. Fires "commentschange" with { subject, count }.
  * Bluesky posts that link to the page are listed below the comments, and included in the count.
+ * With passages="selector", readers can also comment on a passage of the text in that element.
  * <site-comments-queue> finishes sign-in and is where the owner moderates.
  */
 import type { Account } from "./auth";
+import { Passages, type Quote } from "./passages";
 import css from "./style";
 
 interface Comment {
@@ -16,6 +18,7 @@ interface Comment {
   parent: string | null;
   text: string;
   created_at: string;
+  quote?: Quote | null;
 }
 interface Post extends Comment {
   likes: number;
@@ -83,11 +86,16 @@ const nameOf = (c: { handle: string | null; did?: string; target?: string }) =>
 
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
-/** The address of a Bluesky post, or null for a comment made here. */
-function blueskyUrl(uri: string) {
+/** Where to see something that was written in another app, or null for a comment made here. */
+function elsewhere(uri: string) {
   const [, , did, collection, rkey] = uri.split("/");
-  return collection === "app.bsky.feed.post" ? `https://bsky.app/profile/${did}/post/${rkey}` : null;
+  if (collection === "app.bsky.feed.post") {
+    return { label: "View on Bluesky", url: `https://bsky.app/profile/${did}/post/${rkey}` };
+  }
+  return collection.startsWith("at.margin.") ? { label: "Written with Margin", url: "https://margin.at" } : null;
 }
+
+const shorten = (text: string) => (text.length > 200 ? `${text.slice(0, 200).trimEnd()}…` : text);
 
 abstract class Base extends HTMLElement {
   protected root = this.attachShadow({ mode: "open" });
@@ -194,8 +202,8 @@ abstract class Base extends HTMLElement {
     return form;
   }
 
-  protected body(c: Comment, extra: Child[], replyTo?: string) {
-    const post = blueskyUrl(c.uri);
+  protected body(c: Comment, extra: Child[], replyTo?: string, toPassage?: () => void) {
+    const post = elsewhere(c.uri);
     return h(
       "article",
       { class: "comment" },
@@ -206,12 +214,20 @@ abstract class Base extends HTMLElement {
         c.did === this.settings?.owner && h("span", { class: "badge" }, "Author"),
         h("time", { dateTime: c.created_at }, formatDate(c.created_at)),
       ),
+      c.quote &&
+        h(
+          "blockquote",
+          {},
+          toPassage
+            ? h("button", { type: "button", title: "Show in the text", onclick: toPassage }, shorten(c.quote.exact))
+            : shorten(c.quote.exact),
+        ),
       h("p", { class: "text" }, replyTo && h("span", { class: "to" }, `${replyTo} `), c.text || (post && "Shared this page")),
       (post || extra.some(Boolean)) &&
         h(
           "footer",
           {},
-          post && h("a", { href: post, rel: "nofollow ugc", class: "page" }, "View on Bluesky"),
+          post && h("a", { href: post.url, rel: "nofollow ugc", class: "page" }, post.label),
           ...extra,
         ),
     );
@@ -250,6 +266,8 @@ class SiteComments extends Base {
   private open = false;
   private replyTo: Comment | null = null;
   private draft = "";
+  private quote: Quote | null = null;
+  private passages: Passages | null = null;
   private subject = "";
 
   static observedAttributes = ["subject"];
@@ -264,7 +282,7 @@ class SiteComments extends Base {
       this.getAttribute("subject") ?? canonical ?? location.origin + location.pathname;
     if (subject === this.subject) return;
     this.saveDraft();
-    Object.assign(this, { subject, draft: "", replyTo: null, comments: [], waiting: [], pending: 0, bluesky: { likes: 0, reposts: 0, posts: [] } });
+    Object.assign(this, { subject, draft: "", quote: null, replyTo: null, comments: [], waiting: [], pending: 0, bluesky: { likes: 0, reposts: 0, posts: [] } });
     this.error = this.notice = "";
     if (subject) await super.start();
   }
@@ -273,19 +291,56 @@ class SiteComments extends Base {
     const link = document.querySelector<HTMLLinkElement>("link[rel='site.standard.document']");
     return this.getAttribute("thread") ?? link?.getAttribute("href") ?? "";
   }
-  private get draftKey() {
-    return `site-comments:draft:${this.subject}`;
+  private saveDraft(subject = this.subject, draft = this.draft, quote = this.quote) {
+    if (!subject || !(draft.trim() || quote)) return;
+    sessionStorage.setItem(`site-comments:unsent:${subject}`, JSON.stringify({ draft, quote }));
   }
-  private saveDraft() {
-    if (this.subject && this.draft.trim()) sessionStorage.setItem(this.draftKey, this.draft);
+  private restoreDraft() {
+    const key = `site-comments:unsent:${this.subject}`;
+    const saved = sessionStorage.getItem(key);
+    if (!saved) return;
+    sessionStorage.removeItem(key);
+    Object.assign(this, JSON.parse(saved));
+  }
+
+  disconnectedCallback() {
+    this.passages?.remove();
+    this.passages = null;
+  }
+
+  private focusComposer() {
+    this.passages?.close();
+    requestAnimationFrame(() => {
+      this.root.querySelector(".composer")?.scrollIntoView({ block: "center" });
+      this.root.querySelector("textarea")?.focus({ preventScroll: true });
+    });
+  }
+
+  /** Bring the highlights in the text in line with the comments. */
+  private markPassages() {
+    const article = document.querySelector(this.getAttribute("passages") || "site-comments-none");
+    if (!article || !this.isConnected) return;
+    this.passages ??= new Passages(
+      article,
+      this,
+      (quote) => {
+        Object.assign(this, { quote, replyTo: null });
+        this.render();
+        this.focusComposer();
+      },
+      (uris) => {
+        const { roots, replies } = this.group(this.comments);
+        const chosen = roots.filter((c) => uris.includes(c.uri) || replies.get(c.uri)?.some((r) => uris.includes(r.uri)));
+        const items = chosen.flatMap((c) => [c, ...(replies.get(c.uri) ?? [])]);
+        return h("ol", {}, ...this.threads(items, (c, replyTo) => this.comment(c, replyTo)));
+      },
+    );
+    const quotes = this.comments.flatMap((c) => (c.quote ? [[c.uri, c.quote] as const] : []));
+    this.passages.update(new Map(quotes), this.open);
   }
 
   protected async load() {
-    const saved = sessionStorage.getItem(this.draftKey);
-    if (saved) {
-      sessionStorage.removeItem(this.draftKey);
-      this.draft = saved;
-    }
+    this.restoreDraft();
     const restoring =
       !this.account && localStorage.getItem(SIGNED_IN_KEY)
         ? import("./auth").then((auth) => auth.restore(API, this.metadata))
@@ -312,6 +367,7 @@ class SiteComments extends Base {
     this.pending = pending;
     this.open = open;
     this.bluesky = bluesky;
+    this.markPassages();
     const count = comments.length + bluesky.posts.length;
     this.dispatchEvent(
       new CustomEvent("commentschange", { bubbles: true, detail: { subject, count } }),
@@ -323,7 +379,7 @@ class SiteComments extends Base {
   }
 
   private async post() {
-    const { subject, thread, draft, replyTo } = this;
+    const { subject, thread, draft, quote, replyTo } = this;
     const text = draft.trim();
     if (!text) return;
     // The page may move on to another photo while this is being sent.
@@ -335,13 +391,15 @@ class SiteComments extends Base {
         thread,
         textContent: text,
         ...(replyTo && { replyTo: replyTo.uri }),
+        // The same shape as a Margin note's target. See README.md.
+        ...(quote && { target: { source: subject, selector: { type: "TextQuoteSelector", ...quote } } }),
       });
     } catch (error) {
       if (here()) this.draft = draft;
-      else sessionStorage.setItem(`site-comments:draft:${subject}`, draft);
+      else this.saveDraft(subject, draft, quote);
       throw error;
     }
-    if (here()) this.replyTo = null;
+    if (here()) this.replyTo = this.quote = null;
     // From here the comment exists, so a problem must not look like a failed post.
     try {
       const { status } = await api<{ status: string }>("/comments", uri, subject);
@@ -372,18 +430,21 @@ class SiteComments extends Base {
   private comment(c: Comment, replyTo?: string) {
     const mine = this.account?.did === c.did;
     const moderate = this.canModerate && !mine;
+    // We only have permission for our own kind of record.
+    const ours = c.uri.split("/")[3] === this.settings?.collection;
     return this.body(
       c,
       [
         this.button("Reply", async () => {
-          this.replyTo = c;
-          requestAnimationFrame(() => this.root.querySelector("textarea")?.focus());
+          Object.assign(this, { replyTo: c, quote: null });
+          this.focusComposer();
         }),
-        mine && this.button("Delete", () => this.deleteOwn(c)),
+        mine && ours && this.button("Delete", () => this.deleteOwn(c)),
         moderate && this.button("Hide", () => this.moderate("hide", c.uri)),
         moderate && this.button("Block", () => this.moderate("block", c.did)),
       ],
       replyTo,
+      this.passages?.has(c.uri) ? () => this.passages?.scrollTo(c.uri) : undefined,
     );
   }
 
@@ -401,7 +462,7 @@ class SiteComments extends Base {
   }
 
   /** Replies sit under the comment that started them, one level deep. */
-  private threads<T extends Comment>(items: T[], show: (item: T, replyTo?: string) => Node) {
+  private group<T extends Comment>(items: T[]) {
     const byUri = new Map(items.map((c) => [c.uri, c]));
     const rootOf = (c: T) => {
       const seen = new Set<string>();
@@ -419,6 +480,11 @@ class SiteComments extends Base {
       if (root === c) roots.push(c);
       else replies.set(root.uri, [...(replies.get(root.uri) ?? []), c]);
     }
+    return { byUri, roots, replies };
+  }
+
+  private threads<T extends Comment>(items: T[], show: (item: T, replyTo?: string) => Node) {
+    const { byUri, roots, replies } = this.group(items);
     return roots.map((root) =>
       h(
         "li",
@@ -477,6 +543,16 @@ class SiteComments extends Base {
           this.button("Cancel", async () => {
             this.replyTo = null;
           }),
+        ),
+      this.quote &&
+        h(
+          "div",
+          { class: "replying" },
+          "Commenting on this passage ",
+          this.button("Cancel", async () => {
+            this.quote = null;
+          }),
+          h("blockquote", {}, shorten(this.quote.exact)),
         ),
       area,
       this.account
