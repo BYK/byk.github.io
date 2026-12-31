@@ -6,6 +6,7 @@ import AuthorInfo from "../../components/posts/AuthorInfo.astro";
 import LatestPosts from "../../components/posts/LatestPosts.astro";
 import PublishDate from "../../components/posts/PublishDate.astro";
 import ReadingInfo from "../../components/posts/ReadingInfo.astro";
+import Subscribe from "../../components/general/Subscribe.astro";
 import Tag from "../../components/general/Tag.astro";
 
 import { getCollection, getEntry, render } from "astro:content";
@@ -57,6 +58,7 @@ const author = await getEntry(entry.data.author);
       ">
       <Content />
   </div>
+  <Subscribe card />
 </article>
 
 <AuthorInfo authorData={author} />

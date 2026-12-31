@@ -1,6 +1,7 @@
 ---
 import config from "../../config.mjs";
 import SocialIcon from "./SocialIcon.astro";
+import Subscribe from "./Subscribe.astro";
 ---
 
 <div class="w-full h-[1px] overflow-hidden gradient-line"></div>
@@ -55,10 +56,8 @@ import SocialIcon from "./SocialIcon.astro";
           alt=""
         /></a
       >
-      <form action="https://api.follow.it/subscription-form/ZVIzZnRCT09rVHYxdnVhN2VOem9abzZjZnRZcUdadjZiTU4wdDZ1T1BxUm1SbEZSZ0JiS1ErQllLSDI0K1dkUG5iWlFTUEU5UGFRblAwV1czUWwvN0d1UC8zUDFzd0tyZlZRdGp4ekEvS3RLSlRGNzM4QlNaeWw3aU9nN2hCQ0F8NGJhU2kxR2srcnB5WkozbVdCQ2RFVWJzM2ZmcmVvaVd2VE13U2pFaVQ4WT0=/8" method="post">
-        <input type="email" placeholder="Subscribe via email" name="email" class="bg-transparent border-pacamara-secondary border-[1px] leading-none rounded-full py-3 px-5 text-pacamara-secondary hover:bg-pacamara-accent hover:border-pacamara-accent hover:text-pacamara-white transition-all duration-300" />
-      </form>
     </p>
+    <Subscribe />
     <div class="grow lg:text-right">
       <div class="logo flex-none">
         <a

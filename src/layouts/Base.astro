@@ -46,7 +46,6 @@ const postSlug = postData?.data?.slug;
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="view-transition" content="same-origin" />
-    <meta name="follow.it-verification-code" content="ztErNAHHpKlvFYurVBEd"/>
     <link rel="alternate" type="application/rss+xml" title="Read at BYK's" href={new URL("rss.xml", Astro.site)} />
     <link rel="site.standard.publication" href={publicationUri()} />
     {postSlug && <link rel="site.standard.document" href={documentUri(postSlug)} />}

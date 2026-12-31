@@ -3,6 +3,8 @@ export default {
   description:
     "Random ramblings of a software engineer. Mostly about software, sometimes about life.",
   defaultOgImage: "./logo.png",
+  // From Loops: Forms > Settings > Form Endpoint, the part after newsletter-form/.
+  loopsFormId: "",
   latestPosts: 3,
   postsPerPage: 5,
   url: "https://byk.im",
