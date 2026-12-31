@@ -9,6 +9,7 @@ const LIFETIME = {
   nonce: 60 * MINUTE, // makes a proof of an email address good for one use
   flow: 10 * MINUTE, // a visit to an email provider
   link: 7 * DAY, // in an email
+  wish: 7 * DAY, // that an unconfirmed address was used to sign up for emails. Not a secret.
   receipt: 30 * DAY, // for whoever posted a comment with an unconfirmed address
   session: 180 * DAY, // for somebody whose address is confirmed
   owner: 30 * DAY, // lets the site owner see comments that aren't public

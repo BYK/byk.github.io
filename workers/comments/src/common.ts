@@ -12,6 +12,7 @@ export interface Env {
   /** Where this Worker is. Part of the addresses of people and comments that live here. */
   ORIGIN: string;
   LOOPS_TEMPLATE?: string;
+  LOOPS_SIGNUP_TEMPLATE?: string;
   LOOPS_API_KEY?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;

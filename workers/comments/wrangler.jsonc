@@ -39,6 +39,9 @@
     // The transactional email with the link that confirms an address, in Loops. See README.md for
     // this and for signing in with Google and Microsoft.
     "LOOPS_TEMPLATE": "cmyc316r204jx0k1ah6d81mpw",
+    // The same for signing up for emails about new posts, with the variable `link`. While this is "",
+    // Loops sends its own link for that.
+    "LOOPS_SIGNUP_TEMPLATE": "",
     // Where the site owner moderates, and returns to after connecting their account.
     "MODERATION_URL": "https://byk.im/comments/",
     // Finds comments made without telling this Worker. Set to "" to turn off,

@@ -71,6 +71,8 @@ interface Confirmed {
   session: mail.Guest;
   /** Comments from elsewhere that used the same address. */
   others: Comment[];
+  /** Whether they were signed up for emails, if they asked for that. */
+  subscribed?: boolean;
 }
 
 const API = new URL(import.meta.url).origin;
@@ -923,6 +925,7 @@ class SiteCommentsQueue extends Base {
   private connected = true;
   /** A link from an email, before anyone has said that they want to use it. */
   private link = "";
+  private about = { comments: true, signUp: false };
   private confirmed: Confirmed | null = null;
   private done = "";
 
@@ -933,7 +936,12 @@ class SiteCommentsQueue extends Base {
     if (!proof && !link && !error) return false;
     history.replaceState(null, "", location.pathname + location.search);
     if (link) {
-      this.link = link;
+      try {
+        this.about = await api("/email/about", { link });
+        this.link = link;
+      } catch (error) {
+        this.done = message(error);
+      }
     } else if (error) {
       this.done = EMAIL_ERRORS[error] ?? EMAIL_ERRORS.failed;
     } else {
@@ -956,6 +964,9 @@ class SiteCommentsQueue extends Base {
     mail.setConfirm(null);
     mail.clearReceipts();
     this.link = "";
+    const { subscribed, session } = this.confirmed;
+    // The site can then stop offering it.
+    if (subscribed) this.dispatchEvent(new CustomEvent("subscribed", { bubbles: true, detail: session.email }));
   }
 
   private emailView(): Child[] | null {
@@ -963,25 +974,42 @@ class SiteCommentsQueue extends Base {
     const goBack = back && h("p", {}, h("a", { href: back, class: "page" }, "Go back to the comments"));
     if (this.done) return [h("h2", {}, "Your email address"), h("p", {}, this.done), goBack];
     if (this.link) {
+      const { link } = this;
+      const { comments, signUp } = this.about;
+      const onlySignUp = signUp && !comments;
+      const box = h("input", { type: "checkbox", checked: true });
       return [
-        h("h2", {}, "Was this you?"),
-        h("p", {}, "Someone commented on this site with your email address. If it was you, confirm it to manage your comments."),
+        h("h2", {}, onlySignUp ? "Get new posts by email?" : "Was this you?"),
+        onlySignUp
+          ? h("p", {}, "Confirm that this is your address, and you'll get an email when there's a new post. You can unsubscribe with one click. It also lets you comment here with this address.")
+          : h("p", {}, "Someone commented on this site with your email address. If it was you, confirm it to manage your comments."),
+        signUp && comments && h("label", { class: "claim" }, box, "Also email me when there's a new post"),
         this.messages(),
         h(
           "div",
           { class: "row" },
-          this.button("Yes, it was me", () => this.finishEmail({ link: this.link }), "primary"),
-          this.button("No, delete it and don't use my address", async () => {
-            await api("/email/refuse", { link: this.link });
-            this.done = "Done. Those comments are deleted, and your address won't be used here unless you confirm it yourself.";
+          this.button(
+            onlySignUp ? "Yes, sign me up" : "Yes, it was me",
+            () => this.finishEmail({ link, signUp: signUp && box.checked }),
+            "primary",
+          ),
+          this.button(onlySignUp ? "No, don't use my address" : "No, delete it and don't use my address", async () => {
+            await api("/email/refuse", { link });
+            this.done = `Done. ${comments ? "Those comments are deleted, and your" : "Your"} address won't be used here unless you confirm it yourself.`;
           }),
         ),
       ];
     }
     if (!this.confirmed) return null;
-    const { others, session } = this.confirmed;
+    const { others, session, subscribed } = this.confirmed;
     if (!others.length) {
-      return [h("h2", {}, "Thanks, that's confirmed"), h("p", {}, `You can now comment as ${session.email} in this browser.`), goBack];
+      const emails =
+        subscribed === undefined
+          ? ""
+          : subscribed
+            ? "You'll get an email when there's a new post. "
+            : "We couldn't sign you up for emails just now, so please try that again. ";
+      return [h("h2", {}, "Thanks, that's confirmed"), h("p", {}, `${emails}You can now comment as ${session.email} in this browser.`), goBack];
     }
     const boxes = others.map((c) => h("input", { type: "checkbox", checked: true, value: c.uri }));
     return [
@@ -1001,7 +1029,7 @@ class SiteCommentsQueue extends Base {
         async () => {
           const pick = (mine: boolean) => boxes.filter((box) => box.checked === mine).map((box) => box.value);
           await api("/email/claim", { mine: pick(true), notMine: pick(false) }, session.token);
-          this.confirmed = { session, others: [] };
+          this.confirmed = { session, others: [], subscribed };
         },
         "primary",
       ),
