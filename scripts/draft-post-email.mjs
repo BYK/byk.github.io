@@ -22,7 +22,8 @@ const API_KEY = process.env.LOOPS_API_KEY;
 const DIST_URL = new URL("../dist/", import.meta.url);
 const SITE_URL = "https://byk.im";
 const FROM_NAME = "BYK";
-const FROM_USER = "posts"; // Loops adds the sending domain.
+const FROM_USER = "no-reply"; // Loops adds the sending domain.
+const REPLY_TO = "ben@byk.im";
 const MAX_AGE_DAYS = 14;
 
 // Palette from src/css/style.css.
@@ -164,6 +165,7 @@ async function draft({ record: post, coverImage }) {
       previewText: post.description ?? "",
       fromName: FROM_NAME,
       fromEmail: FROM_USER,
+      replyToEmail: REPLY_TO,
       lmx: renderEmail(post, imageUrl),
     });
   } catch (error) {
