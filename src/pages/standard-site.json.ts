@@ -34,6 +34,7 @@ async function buildIconSource(): Promise<BlobSource> {
     height: 512,
     fit: "cover",
     format: "webp",
+    layout: "none",
   });
   return { path: assetUrlToDistPath(icon.src), mimeType: "image/webp" };
 }
@@ -43,7 +44,12 @@ async function buildCoverSource(
   image: ImageMetadata | undefined,
 ): Promise<BlobSource | undefined> {
   if (!image) return undefined;
-  const cover = await getImage({ src: image, width: 1200, format: "webp" });
+  const cover = await getImage({
+    src: image,
+    width: 1200,
+    format: "webp",
+    layout: "none",
+  });
   return { path: assetUrlToDistPath(cover.src), mimeType: "image/webp" };
 }
 
@@ -63,6 +69,7 @@ async function buildEmailImageSource(
     format: "jpeg",
     quality: 82,
     background: "#ffffff",
+    layout: "none",
   });
   return { path: assetUrlToDistPath(cover.src), mimeType: "image/jpeg" };
 }

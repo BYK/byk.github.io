@@ -8,7 +8,7 @@ const { photo, displayName, bio } = authorData.data;
   aria-label="About the author"
   class="flex items-center gap-4 lg:flex-col lg:items-start lg:justify-center lg:gap-3 rounded-[15px] p-4 lg:p-5 border border-pacamara-primary/15 dark:border-white/15 transition-all duration-300"
 >
-  {photo && <Image src={photo} width="128" class="w-12 lg:w-16 shrink-0" alt="" />}
+  {photo && <Image src={photo} layout="none" width="128" class="w-12 lg:w-16 shrink-0" alt="" />}
   <div>
     <p class="font-pacamara-space font-bold text-pacamara-dark dark:text-pacamara-accent transition-all duration-300">
       {displayName}

@@ -1,4 +1,5 @@
 ---
+import { getImage } from 'astro:assets';
 import config from '../../config.mjs';
 
 const { postData } = Astro.props;
@@ -6,7 +7,18 @@ const { postData } = Astro.props;
 const title = ( postData?.data?.title ? postData.data.title : config.title );
 const description = postData?.data?.description ? postData.data.description : config.description;
 const permalink = new URL(Astro.url.pathname, Astro.url);
-const image = postData?.data?.image ? postData.data.image.src : config.defaultOgImage;
+const postImage = postData?.data?.image;
+// Originals can be several MB, which some apps refuse. JPEG works everywhere.
+// The photo gallery passes an address that is already a small JPEG.
+const preview = postImage?.width && await getImage({
+  src: postImage,
+  width: Math.min(1200, postImage.width),
+  format: 'jpeg',
+  quality: 82,
+  background: '#ffffff',
+  layout: 'none',
+});
+const image = new URL(preview?.src ?? postImage?.src ?? config.defaultOgImage, Astro.site);
 const type = postData?.data?.type ? postData.data.type : "website";
 
 ---
@@ -21,7 +33,7 @@ const type = postData?.data?.type ? postData.data.type : "website";
 <meta property="og:title" content={title} />
 {permalink && <meta property="og:url" content={permalink} />}
 {description && <meta property="og:description" content={description} />}
-{image && <meta property="og:image" content={new URL(image, Astro.url)} />}
+{image && <meta property="og:image" content={image} />}
 
 <!-- Twitter -->
 <meta property="twitter:card" content="summary_large_image" />

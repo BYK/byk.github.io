@@ -154,7 +154,9 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string, top: n
     count: photos.length,
     id: (index) => photos[index].id,
     fill(image, index) {
-      image.sizes = "100vw";
+      // Tall photos are limited by the stage's height, which photos.css sets.
+      const { width, height } = photos[index];
+      image.sizes = `min(100vw, (100vh - 140px) * ${(width / height).toFixed(3)})`;
       setImage(image, origin, slug, photos[index], widths, widths.at(-1)!);
       image.alt = `Photo ${describePhoto(index).place}`;
     },
