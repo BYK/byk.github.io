@@ -1,6 +1,7 @@
 /** Runs the real Worker in workerd against a pretend network. */
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
+import { createHash, generateKeyPairSync, sign as signWith } from "node:crypto";
 import { after, before, beforeEach, test } from "node:test";
 import { build } from "esbuild";
 import { Miniflare, Response } from "miniflare";
@@ -23,6 +24,19 @@ const PHOTO_DOC = `at://${OWNER}/site.standard.document/trip-aaa`;
 
 let mf, net;
 
+const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+function newKeys(alg = "Ed25519") {
+  const { publicKey, privateKey } = alg === "ES256" ? generateKeyPairSync("ec", { namedCurve: "P-256" }) : generateKeyPairSync("ed25519");
+  return {
+    jwk: publicKey.export({ format: "jwk" }),
+    sign(header, claims) {
+      const body = `${b64({ alg, ...header })}.${b64(claims)}`;
+      const hash = alg === "ES256" ? "sha256" : null;
+      return `${body}.${signWith(hash, Buffer.from(body), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+    },
+  };
+}
+
 async function network(request) {
   const url = new URL(request.url);
   net.calls.push(url.href);
@@ -40,8 +54,31 @@ async function network(request) {
     });
   }
   if (url.hostname === "cloudflare-dns.com") {
-    const name = url.searchParams.get("name").replace("_atproto.", "");
+    const asked = url.searchParams.get("name");
+    if (net.lookups[asked]) return Response.json({ Answer: net.lookups[asked] });
+    const name = asked.replace("_atproto.", "");
     return Response.json(net.dns[name] ? { Answer: [{ data: `"did=${net.dns[name]}"` }] } : {});
+  }
+  if (url.hostname === "issuer.example") {
+    if (url.pathname === "/keys") return Response.json({ keys: [net.issuerKey.jwk] });
+    return Response.json({ issuer: "https://issuer.example", jwks_uri: "https://issuer.example/keys" });
+  }
+  if (url.hostname === "oauth2.googleapis.com" || url.hostname === "login.microsoftonline.com") {
+    const form = new URLSearchParams(await request.text());
+    assert.equal(form.get("client_secret"), "shh");
+    assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"), net.flow.get("code_challenge"));
+    const claims = { aud: "id", nonce: net.flow.get("nonce"), exp: Date.now() / 1000 + 60, ...net.account };
+    return Response.json({ id_token: ["", JSON.stringify(claims), ""].map((p) => Buffer.from(p || "{}").toString("base64url")).join(".") });
+  }
+  if (url.hostname === "app.loops.so") {
+    assert.equal(request.headers.get("authorization"), "Bearer loops");
+    net.emails.push(await request.json());
+    return Response.json({ success: true });
+  }
+  if (url.hostname === "gravatar.example") {
+    return net.gravatars.includes(url.pathname.slice(1))
+      ? new Response("face", { headers: { "content-type": "image/jpeg" } })
+      : new Response(null, { status: 404 });
   }
   if (url.hostname === "auth.example" || (url.hostname === "pds.example" && request.method === "POST")) {
     return account(url, request);
@@ -186,6 +223,14 @@ before(async () => {
       BLUESKY_URL: "https://bluesky.example",
       AVATARS_URL: "https://avatars.example",
       NOTIFY_URL: "https://notify.example/x",
+      ORIGIN: "https://comments.byk.im",
+      GRAVATAR_URL: "https://gravatar.example",
+      LOOPS_API_KEY: "loops",
+      LOOPS_TEMPLATE: "template",
+      GOOGLE_CLIENT_ID: "id",
+      GOOGLE_CLIENT_SECRET: "shh",
+      MICROSOFT_CLIENT_ID: "id",
+      MICROSOFT_CLIENT_SECRET: "shh",
     },
     outboundService: network,
   });
@@ -199,6 +244,7 @@ after(() => mf.dispose());
 
 beforeEach(async () => {
   net = {
+    lookups: {}, emails: [], gravatars: [], issuerKey: newKeys(), account: {}, flow: null,
     calls: [], notified: [], backlinks: [], shares: {}, posts: {}, threads: {}, down: new Set(),
     accounts: {
       [OWNER]: { handle: "byk.im" },
@@ -214,7 +260,7 @@ beforeEach(async () => {
     dns: { "byk.im": OWNER, "alice.example": ALICE },
   };
   const db = await mf.getD1Database("DB");
-  for (const t of ["comments", "decisions", "rejected", "synced", "documents", "oauth", "posts", "shared"]) await db.exec(`DELETE FROM ${t}`);
+  for (const t of ["comments", "decisions", "rejected", "synced", "documents", "oauth", "posts", "shared", "people", "tokens"]) await db.exec(`DELETE FROM ${t}`);
 });
 
 let n = 0;
@@ -224,7 +270,7 @@ function comment(author, extra = {}) {
   return uri;
 }
 function decide(action, target, author = OWNER) {
-  const hide = action === "hide";
+  const hide = action === "hide" && target.startsWith("at:");
   const uri = `at://${author}/${hide ? OVERRIDES : DECISIONS}/d${n++}`;
   net.records[uri] = { action, [hide ? "subject" : "target"]: target };
   return uri;
@@ -707,4 +753,246 @@ test("avatars pass through, for people who commented here only", async () => {
   assert.equal((await get(script))[0], 404);
   assert.equal((await get(none))[0], 404);
   assert.equal((await get("nonsense"))[0], 404);
+});
+
+const send = async (path, body = {}, token) => {
+  const res = await mf.dispatchFetch(`https://comments.byk.im${path}`, {
+    method: "POST", body: JSON.stringify(body), headers: token ? { authorization: `Bearer ${token}` } : {},
+  });
+  return { status: res.status, body: await res.json() };
+};
+const guest = (extra = {}, token) =>
+  send("/email/comment", { page: PAGE, thread: POST_DOC, name: "Ann", email: "ann@mail.example", text: "Hi", ...extra }, token);
+/** What the owner's browser does to see comments that aren't public. */
+async function unlock(author = OWNER, hashOf = (s) => s) {
+  const secret = "s".repeat(39) + n++;
+  const uri = `at://${author}/${DECISIONS}/s${n++}`;
+  net.records[uri] = {
+    action: "session", createdAt: new Date().toISOString(),
+    target: `sha256:${createHash("sha256").update(hashOf(secret)).digest("base64url")}`,
+  };
+  return { ...(await send("/owner", { uri, secret })), secret };
+}
+const queue = async (token) => {
+  const res = await mf.dispatchFetch("https://comments.byk.im/queue", { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  return res.json();
+};
+const linkIn = (email) => new URL(email.dataVariables.link).hash.replace("#email-link=", "");
+/** What a browser with the Email Verification Protocol sends. `change` breaks it in some way. */
+async function proof(email, { evt = {}, kb = {}, issuer = net.issuerKey, holder = newKeys(), tokenFor = holder } = {}) {
+  const { nonce } = await (await browse("/email/nonce")).json();
+  const iat = Math.floor(Date.now() / 1000);
+  const token = issuer.sign({ typ: "evt+jwt" }, { iss: "https://issuer.example", iat, email, email_verified: true, cnf: { jwk: tokenFor.jwk }, ...evt });
+  const sd_hash = createHash("sha256").update(`${token}~`).digest("base64url");
+  return { nonce, proof: `${token}~${holder.sign({ typ: "kb+jwt" }, { aud: "https://byk.im", iat, nonce, sd_hash, ...kb })}` };
+}
+const delegate = (domain) => {
+  net.lookups[`_email-verification.${domain}`] = [{ type: 16, data: '"iss=issuer.example"' }];
+};
+
+test("a guest comment waits, privately, and its address is never shown", async () => {
+  const { body } = await guest();
+  assert.deepEqual([body.status, body.confirm, body.emailed], ["pending", "email", true]);
+  assert.equal((await show()).pending, 1);
+  assert.deepEqual((await queue()).pending, []);
+  assert.equal((await unlock(MALLORY)).status, 403);
+  assert.equal((await unlock(OWNER, () => "another secret")).status, 403);
+  const { secret } = await unlock();
+  const seen = await queue(secret);
+  assert.deepEqual([seen.everything, seen.pending[0].name, seen.pending[0].text], [true, "Ann", "Hi"]);
+  assert.doesNotMatch(JSON.stringify(seen), /mail\.example/);
+  assert.equal((await queue("wrong")).everything, false);
+  assert.doesNotMatch(JSON.stringify(net.emails), /Ann|Hi/);
+});
+
+test("an unconfirmed address is approved one comment at a time", async () => {
+  const { uri } = (await guest()).body;
+  const { secret } = await unlock();
+  const [{ did: person }] = (await queue(secret)).pending;
+  assert.equal((await call("/decisions", decide("trust", person))).status, 400);
+  assert.equal((await call("/decisions", decide("show", uri))).status, 200);
+  assert.deepEqual((await show()).comments.map((c) => [c.uri, c.name, c.handle]), [[uri, "Ann", null]]);
+  assert.equal((await guest()).body.status, "pending");
+  const hidden = `at://${OWNER}/${DECISIONS}/h${n++}`;
+  net.records[hidden] = { action: "hide", target: uri };
+  await call("/decisions", hidden);
+  assert.equal((await show()).comments.length, 0);
+  assert.deepEqual((await queue()).decisions, []);
+  assert.equal((await queue(secret)).decisions.length, 2);
+  await call("/decisions", decide("block", person));
+  assert.equal((await guest()).body.status, "hidden");
+});
+
+test("the owner of an address claims what is theirs", async () => {
+  const mine = (await guest()).body;
+  const others = [(await guest({ text: "Also me" })).body.uri, (await guest({ text: "An impostor" })).body.uri];
+  assert.equal(net.emails.length, 1, "one email a day");
+  const link = linkIn(net.emails[0]);
+  const { body } = await send("/email/confirm", { link, receipts: [mine.receipt, "nonsense"] });
+  assert.deepEqual(body.others.map((c) => c.uri), others);
+  assert.equal((await send("/email/confirm", { link })).status, 400);
+  const { token, person } = body.session;
+  assert.equal((await send("/email/claim", { mine: others })).status, 401);
+  await send("/email/claim", { mine: [others[0]], notMine: [others[1]] }, token);
+
+  await call("/decisions", decide("trust", person));
+  assert.deepEqual((await show()).comments.map((c) => [c.text, c.did]), [["Hi", person], ["Also me", person]]);
+  assert.equal((await guest({ email: undefined }, token)).body.status, "shown");
+  assert.equal((await guest({ text: "Impostor again" })).body.status, "pending");
+  assert.equal((await send("/email/delete", { uri: mine.uri }, "wrong")).status, 401);
+  await send("/email/delete", { uri: mine.uri }, token);
+  assert.equal((await show()).comments.length, 2);
+  await send("/email/signout", {}, token);
+  assert.equal((await guest({ email: undefined }, token)).status, 400);
+});
+
+test("someone whose address was misused can stop it", async () => {
+  await guest();
+  assert.equal((await send("/email/refuse", { link: linkIn(net.emails[0]) })).status, 200);
+  assert.equal((await show()).pending, 0);
+  assert.equal((await guest()).status, 403);
+  assert.equal(net.emails.length, 1);
+});
+
+test("a proof from the browser confirms at once, and works once", async () => {
+  delegate("mail.example");
+  const good = await proof("Ann@mail.example");
+  const { body } = await guest(good);
+  assert.deepEqual([body.status, body.confirm, body.session.email], ["pending", undefined, "ann@mail.example"]);
+  await call("/decisions", decide("trust", body.session.person));
+  assert.equal((await guest(good)).body.status, "pending", "a second time");
+  assert.equal((await guest(await proof("ann@mail.example"))).body.status, "shown");
+  assert.equal((await guest(await proof("ann@mail.example", { holder: newKeys("ES256") }))).body.status, "shown");
+});
+
+test("a proof with anything wrong confirms nothing", async () => {
+  delegate("mail.example");
+  const old = Math.floor(Date.now() / 1000) - 3600;
+  const bad = {
+    "another address": ["eve@mail.example"],
+    "another signer": ["ann@mail.example", { issuer: newKeys() }],
+    "another issuer": ["ann@mail.example", { evt: { iss: "https://evil.example" } }],
+    "pretending to be us": ["ann@mail.example", { evt: { iss: "https://comments.byk.im" } }],
+    unverified: ["ann@mail.example", { evt: { email_verified: "true" } }],
+    old: ["ann@mail.example", { evt: { iat: old } }],
+    "old binding": ["ann@mail.example", { kb: { iat: old } }],
+    "another site": ["ann@mail.example", { kb: { aud: "https://evil.example" } }],
+    "another nonce": ["ann@mail.example", { kb: { nonce: "x" } }],
+    "another token": ["ann@mail.example", { kb: { sd_hash: "x" } }],
+    "another browser": ["ann@mail.example", { tokenFor: newKeys() }],
+  };
+  for (const [name, args] of Object.entries(bad)) {
+    const good = await proof(...args);
+    assert.equal((await send("/email/confirm", good)).status, args[0].startsWith("eve") ? 200 : 400, name);
+  }
+  assert.equal((await guest(await proof("eve@mail.example"))).body.session, undefined);
+  net.lookups["_email-verification.mail.example"].push({ type: 16, data: "iss=evil.example" });
+  assert.equal((await send("/email/confirm", await proof("ann@mail.example"))).status, 400);
+});
+
+/** Sign in to an email provider the way widget/email.ts does. */
+async function provider(email, account) {
+  const holder = newKeys("ES256");
+  const start = await browse(`/email/start?${new URLSearchParams({ address: email, key: `${holder.jwk.x}.${holder.jwk.y}` })}`);
+  if (start.status !== 303) return start.status;
+  const target = new URL(start.headers.get("location"));
+  net.flow = target.searchParams;
+  net.account = { iss: "https://accounts.google.com", email, ...account };
+  const end = await browse(`/email/callback?${new URLSearchParams({ state: net.flow.get("state"), code: "c" })}`);
+  const answer = new URLSearchParams(new URL(end.headers.get("location")).hash.slice(1));
+  if (answer.has("email-error")) return answer.get("email-error");
+  const token = answer.get("email-proof");
+  const { nonce } = await (await browse("/email/nonce")).json();
+  const sd_hash = createHash("sha256").update(`${token}~`).digest("base64url");
+  const kb = holder.sign({ typ: "kb+jwt" }, { aud: "https://byk.im", iat: Math.floor(Date.now() / 1000), nonce, sd_hash });
+  return (await send("/email/confirm", { proof: `${token}~${kb}`, nonce })).body.session?.email;
+}
+
+test("Google and Microsoft vouch only for addresses that are theirs to vouch for", async () => {
+  const mx = (domain, host) => { net.lookups[domain] = [{ type: 15, data: `10 ${host}` }]; };
+  mx("work.example", "aspmx.l.google.com.");
+  mx("corp.example", "corp-example.mail.protection.outlook.com.");
+  mx("evil.example", "mx.google.com.evil.example.");
+  const personal = "9188040d-6c67-4c5b-b112-36a304b66dad";
+  const ms = (tid, extra) => ({ iss: `https://login.microsoftonline.com/${tid}/v2.0`, tid, ...extra });
+  const cases = [
+    ["ann@gmail.com", { email_verified: true }, "ann@gmail.com"],
+    ["ann@gmail.com", { email_verified: false }, "unsure"],
+    ["ann@gmail.com", { email_verified: true, email: "eve@gmail.com" }, "different"],
+    ["ann@gmail.com", { email_verified: true, nonce: "x" }, "failed"],
+    ["ann@gmail.com", { email_verified: true, aud: "x" }, "failed"],
+    ["ann@work.example", { email_verified: true, hd: "work.example" }, "ann@work.example"],
+    ["ann@work.example", { email_verified: true }, "unsure"],
+    ["ann@hotmail.co.uk", ms(personal), "ann@hotmail.co.uk"],
+    ["ann@corp.example", ms(personal, { xms_edov: true }), "unsure"],
+    ["ann@corp.example", ms("t1", { xms_edov: "1" }), "ann@corp.example"],
+    ["ann@corp.example", ms("t1"), "unsure"],
+    ["ann@outlook.com", ms("t1"), "unsure"],
+    ["ann@corp.example", ms("t1", { iss: "https://evil.example", xms_edov: true }), "failed"],
+    ["ann@evil.example", {}, 400],
+  ];
+  for (const [email, account, expected] of cases) {
+    assert.equal(await provider(email, account), expected, JSON.stringify([email, account]));
+  }
+  assert.equal((await guest({ email: "ann@work.example" })).body.confirm, "google");
+  assert.equal(net.emails.length, 0);
+  const { receipt } = (await guest({ email: "ann@live.com" })).body;
+  assert.equal((await send("/email/link", { receipt })).body.emailed, true);
+  assert.equal(net.emails[0].email, "ann@live.com");
+  assert.equal((await browse("/email/callback?state=made-up&code=c")).headers.get("location"), "https://byk.im/comments/#email-error=expired");
+});
+
+test("bad guest comments are refused, and strangers can't fill the queue or send much mail", async () => {
+  for (const extra of [{ name: " \u202e " }, { name: "x".repeat(61) }, { email: "nope" }, { email: 'a"@b.example' }, { text: "" }, { thread: `${POST_DOC}2` }]) {
+    assert.equal((await guest(extra)).status, 400, JSON.stringify(extra));
+  }
+  assert.equal((await guest({ website: "spam" })).body.status, "pending");
+  assert.equal((await show()).pending, 0);
+  for (let i = 0; i < 5; i++) await guest();
+  assert.equal((await guest()).status, 429);
+  const db = await mf.getD1Database("DB");
+  await db.exec(`INSERT INTO people (id, email, confirmed, emailed_at, created_at) SELECT 'x' || value, value, 0, ${Date.now()}, 0 FROM json_each('[${Array.from({ length: 50 }, (_, i) => i)}]')`);
+  const before = net.emails.length;
+  assert.equal((await guest({ email: "bob@mail.example" })).body.emailed, false);
+  assert.equal(net.emails.length, before);
+});
+
+test("guests and atproto accounts can answer each other, about a passage too", async () => {
+  const first = comment(OWNER);
+  await call("/comments", first);
+  const { uri } = (await guest({ replyTo: first, target: quoted() })).body;
+  await call("/decisions", decide("show", uri));
+  await call("/comments", comment(OWNER, { target: { source: uri } }));
+  const { comments } = await show();
+  assert.deepEqual(comments.map((c) => c.parent).sort(), [null, first, uri].sort());
+  assert.equal(comments.find((c) => c.uri === uri).quote.exact, "a passage");
+  assert.equal((await browse(new URL(uri).pathname)).headers.get("location"), `${PAGE}#comments`);
+  await cron();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await show()).comments.length, 3, "the schedule leaves guests alone");
+});
+
+test("pictures from Gravatar are for confirmed addresses only", async () => {
+  net.gravatars = [createHash("sha256").update("ann@mail.example").digest("hex")];
+  delegate("mail.example");
+  await guest();
+  const { person } = (await guest(await proof("ann@mail.example"))).body.session;
+  const { secret } = await unlock();
+  const stranger = (await queue(secret)).pending.find((c) => c.did !== person).did;
+  const get = async (id) => (await browse(`/avatar/${encodeURIComponent(id)}`)).status;
+  assert.deepEqual([await get(person), await get(stranger)], [200, 404]);
+});
+
+test("what never got approved is forgotten", async () => {
+  await guest();
+  const kept = (await guest({ text: "Good" })).body.uri;
+  await call("/decisions", decide("show", kept));
+  await guest({ email: "bob@mail.example" });
+  const db = await mf.getD1Database("DB");
+  await db.exec("UPDATE comments SET checked_at = 1");
+  await db.exec("UPDATE people SET created_at = 1, emailed_at = 1");
+  await db.exec("UPDATE tokens SET expires_at = 1");
+  await cron();
+  await until(async () => (await db.prepare("SELECT COUNT(*) AS n FROM people").first("n")) === 1);
+  assert.deepEqual((await db.prepare("SELECT uri FROM comments").all()).results, [{ uri: kept }]);
 });

@@ -56,13 +56,29 @@ summary { cursor: pointer; font-size: 0.875rem; color: var(--muted); }
 details[open] summary { margin-bottom: 0.75rem; }
 .signin { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
 .signin label { flex: 1 1 14rem; }
-.signin span { display: block; font-size: 0.875rem; font-weight: 700; margin-bottom: 0.25rem; }
+:is(.signin, .guest) span { display: block; font-size: 0.875rem; font-weight: 700; margin-bottom: 0.25rem; }
 button { font: inherit; cursor: pointer; }
 button:disabled { opacity: 0.6; cursor: default; }
 .primary {
   background: var(--button); color: var(--button-text); font-weight: 700;
   border: 1px solid transparent; border-radius: 12px; padding: 0.625rem 1.25rem;
 }
+.secondary {
+  background: none; color: inherit; font-weight: 700;
+  border: 1px solid var(--muted); border-radius: 12px; padding: 0.625rem 1.25rem;
+}
+.secondary svg { width: 1.25em; height: 1.25em; margin-right: 0.5em; vertical-align: -0.25em; fill: #1185fe; }
+.who, .guest { display: grid; gap: 0.75rem; }
+.guest { grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); align-items: end; }
+.guest button { justify-self: start; }
+.guest .primary { grid-column: 1; }
+.trap { position: absolute; left: -100vw; }
+.or { display: flex; align-items: center; gap: 1rem; color: var(--muted); font-size: 0.875rem; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.notice p { margin: 0 0 0.5rem; }
+.claim { display: flex; gap: 0.75rem; align-items: start; padding: 0.75rem 0; border-top: 1px solid var(--line); }
+.claim input { width: auto; margin-top: 0.4rem; }
+.claim .text { display: block; }
 .link, .page {
   background: none; border: 0; padding: 0.375rem 0; font-size: 0.875rem;
   color: var(--muted); text-decoration: underline; text-underline-offset: 3px;

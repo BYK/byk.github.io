@@ -4,6 +4,7 @@ import SeoHead from "../components/general/SeoHead.astro"
 import Header from "../components/general/Header.astro"
 import Footer from "../components/general/Footer.astro"
 import { publicationUri, documentUri } from "../lib/standard-site"
+import config from "../config.mjs";
 import '../css/style.css';
 
 const { postData } = Astro.props;
@@ -45,6 +46,7 @@ const postSlug = postData?.data?.slug;
 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    {config.chromeTrialToken && <meta http-equiv="origin-trial" content={config.chromeTrialToken} />}
     <meta name="view-transition" content="same-origin" />
     <link rel="alternate" type="application/rss+xml" title="Read at BYK's" href={new URL("rss.xml", Astro.site)} />
     <link rel="site.standard.publication" href={publicationUri()} />
