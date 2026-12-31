@@ -17,6 +17,11 @@ ol, ul { list-style: none; margin: 0; padding: 0; }
 ol ol { margin-left: 0.5rem; padding-left: 1.25rem; border-left: 2px solid var(--line); }
 .comment { padding: 0.75rem 0; }
 .comment header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.75rem; }
+.avatar {
+  position: relative; align-self: center; flex: none; width: 2rem; height: 2rem; border-radius: 50%; overflow: hidden;
+  display: grid; place-items: center; font-weight: 700; line-height: 1; background: var(--line);
+}
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .name { color: inherit; font-weight: 700; text-decoration: none; overflow-wrap: anywhere; }
 .name:hover { text-decoration: underline; }
 .badge { font-size: 0.8rem; font-weight: 700; padding: 0 0.5em; border-radius: 1em; background: var(--accent); color: var(--comments-accent-text, #000); }
@@ -45,6 +50,10 @@ textarea, input {
 }
 textarea { resize: vertical; min-height: 6.5rem; }
 ::placeholder { color: var(--muted); opacity: 1; }
+.accounts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; }
+details[open] { flex: 1 1 100%; }
+summary { cursor: pointer; font-size: 0.875rem; color: var(--muted); }
+details[open] summary { margin-bottom: 0.75rem; }
 .signin { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; }
 .signin label { flex: 1 1 14rem; }
 .signin span { display: block; font-size: 0.875rem; font-weight: 700; margin-bottom: 0.25rem; }
@@ -60,7 +69,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 }
 .link:hover, .page:hover { color: inherit; }
 .page { overflow-wrap: anywhere; }
-:is(button, a, input, textarea):focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+:is(button, a, input, textarea, summary):focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .error, .notice { margin: 1rem 0 0; padding: 0.625rem 0.875rem; border-radius: 12px; border: 1px solid var(--line); }
 .error { border-color: #d33; }
 .decisions li { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: 0.5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

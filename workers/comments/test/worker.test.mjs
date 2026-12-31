@@ -59,6 +59,9 @@ async function network(request) {
           .map(([uri, value]) => ({ uri, value })),
       });
     }
+    if (url.pathname.endsWith("getBlob")) {
+      return new Response("original", { headers: { "content-type": net.blobType } });
+    }
     const value = net.records[`at://${q.get("repo")}/${q.get("collection")}/${q.get("rkey")}`];
     return value
       ? Response.json({ value })
@@ -93,6 +96,7 @@ async function network(request) {
     }
     return Response.json(net.threads[url.searchParams.get("uri")]);
   }
+  if (url.hostname === "avatars.example") return new Response("small", { headers: { "content-type": "image/jpeg" } });
   if (url.hostname === "notify.example") {
     net.notified.push(await request.text());
     return new Response("ok");
@@ -180,6 +184,7 @@ before(async () => {
       MODERATION_URL: "https://byk.im/comments/",
       BACKLINKS_URL: "https://index.example",
       BLUESKY_URL: "https://bluesky.example",
+      AVATARS_URL: "https://avatars.example",
       NOTIFY_URL: "https://notify.example/x",
     },
     outboundService: network,
@@ -200,7 +205,7 @@ beforeEach(async () => {
       [ALICE]: { handle: "alice.example" },
       [MALLORY]: { handle: "byk.im" }, // claims someone else's name
     },
-    records: {}, writes: [], tokens: 0, signedIn: OWNER,
+    blobType: "image/png", records: {}, writes: [], tokens: 0, signedIn: OWNER,
     pages: {
       [PAGE]: html(POST_DOC),
       [ALBUM]: html(ALBUM_DOC, "always"),
@@ -679,4 +684,27 @@ test("a Margin note goes only where it says it is", async () => {
   const elsewhere = note(OWNER, { target: quoted({}, "https://evil.example/") });
   assert.equal((await call("/comments", elsewhere)).status, 400);
   assert.equal((await call("/comments", note(OWNER))).body.status, "shown");
+});
+
+test("avatars pass through, for people who commented here only", async () => {
+  // Pictures are cached, so each case needs its own person.
+  const people = ["e", "f", "g", "h"].map(did);
+  const [small, original, script, none] = people;
+  for (const person of people) {
+    net.accounts[person] = { handle: "x.example" };
+    if (person !== none) net.records[`at://${person}/app.bsky.actor.profile/self`] = { avatar: { ref: { $link: "bafkreiabcdefgh" } } };
+  }
+  const get = async (person) => {
+    const res = await browse(`/avatar/${person}`);
+    return [res.status, res.headers.get("content-type"), await res.text()];
+  };
+  assert.equal((await get(small))[0], 404);
+  for (const person of people) await call("/comments", comment(person));
+  assert.deepEqual(await get(small), [200, "image/jpeg", "small"]);
+  net.down.add("avatars.example");
+  assert.deepEqual(await get(original), [200, "image/png", "original"]);
+  net.blobType = "image/svg+xml";
+  assert.equal((await get(script))[0], 404);
+  assert.equal((await get(none))[0], 404);
+  assert.equal((await get("nonsense"))[0], 404);
 });

@@ -37,7 +37,9 @@
     // or point it at your own Constellation instance.
     "BACKLINKS_URL": "https://constellation.microcosm.blue",
     // Where to read the Bluesky posts that link to a page. Set to "" to leave them out.
-    "BLUESKY_URL": "https://public.api.bsky.app"
+    "BLUESKY_URL": "https://public.api.bsky.app",
+    // Small versions of profile pictures. Set to "" to use the originals from people's own servers.
+    "AVATARS_URL": "https://cdn.bsky.app/img/avatar_thumbnail/plain"
   }
   // Optional: `wrangler secret put NOTIFY_URL` with an https URL that accepts a
   // plain-text POST (an ntfy topic, say) to hear about comments awaiting approval.

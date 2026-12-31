@@ -19,6 +19,7 @@ import {
   resolveIdentity,
   type AtUri,
 } from "./atproto";
+import { avatar } from "./avatars";
 import { POST, findPosts, type Post } from "./bluesky";
 import { Refused, STATUS, ownPage, type Env } from "./common";
 import { clientMetadata, finishConnecting, isConnected, keepAlive, startConnecting } from "./connect";
@@ -366,6 +367,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     !env.LIMITER ||
     (await env.LIMITER.limit({ key: request.headers.get("cf-connecting-ip") ?? "" })).success;
 
+  if (request.method === "GET" && url.pathname.startsWith("/avatar/")) return avatar(env, ctx, url);
   switch (route) {
     case "GET /comments": {
       const subject = ownPage(env, url.searchParams.get("subject"));
