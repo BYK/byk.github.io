@@ -1,0 +1,30 @@
+name: Check
+
+# No path filters: `check` is meant to be a required check, and a skipped
+# workflow would leave the pull request waiting for it forever.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build the site
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Test the photos Worker
+        run: node --test workers/photos/worker.test.mjs
+      - name: Check and test the comments Worker
+        working-directory: workers/comments
+        run: pnpm install --frozen-lockfile && pnpm run check && pnpm test
