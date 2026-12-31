@@ -2,7 +2,8 @@
 /**
  * Email sign-up, posted straight to Loops (https://loops.so/docs/forms/custom-form).
  * `card` is the pitch at the end of a post, the default is the footer row.
- * After a sign-up both shrink to a line with the address and a way to change it.
+ * After a sign-up a line with the address and a way to change it replaces the
+ * form in the card, and the whole footer row.
  * Renders nothing until `loopsFormId` is set in config.mjs.
  */
 import config from "../../config.mjs";
@@ -15,14 +16,16 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
 {
   config.loopsFormId && (
     <div
-      class:list={[card && "flex flex-col justify-center"]}
+      class:list={[
+        "group/subscribe",
+        card &&
+          "flex flex-col justify-center rounded-[15px] p-7 lg:p-10 bg-gradient-to-r from-pacamara-secondary/15 to-pacamara-accent/15 dark:from-pacamara-accent/[4%] dark:to-pacamara-secondary/[10%]",
+      ]}
       data-subscribe
     >
       <div
-        data-subscribe-pitch
+        data-subscribe-pitch={card ? undefined : ""}
         class:list={[
-          card &&
-            "grow rounded-[15px] p-7 lg:p-10 bg-gradient-to-r from-pacamara-secondary/15 to-pacamara-accent/15 dark:from-pacamara-accent/[4%] dark:to-pacamara-secondary/[10%]",
           !card &&
             "flex flex-col lg:flex-row gap-x-10 gap-y-5 lg:items-center lg:justify-between",
         ]}
@@ -33,7 +36,11 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
               Enjoyed this one?
             </h2>
             <p class="mt-2 mb-6 text-base lg:text-[18px] text-pacamara-primary/80 dark:text-white/70 transition-all duration-300">
-              Get the next one by email. You can unsubscribe with one click.
+              <span class="group-has-[[data-subscribe-pitch][hidden]]/subscribe:hidden">Get the next one by email.</span>
+              <span class="hidden group-has-[[data-subscribe-pitch][hidden]]/subscribe:inline">
+                You're on the list for the next one.
+              </span>{" "}
+              You can unsubscribe with one click.
             </p>
           </div>
         ) : (
@@ -54,6 +61,7 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
             "flex flex-row flex-wrap gap-3 text-base",
             !card && "w-full max-w-md lg:w-auto lg:flex-nowrap",
           ]}
+          data-subscribe-pitch={card ? "" : undefined}
         >
           <input type="hidden" name="source" value={source} />
           <input
@@ -76,7 +84,7 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
           </button>
         </form>
       </div>
-      <div class="mt-3 has-[[role=status]:empty]:mt-0 has-[[role=status]:empty]:h-0 text-base text-pacamara-primary/80 dark:text-white/70 [overflow-wrap:anywhere]">
+      <div class="mt-3 group-has-[[data-subscribe-pitch][hidden]]/subscribe:mt-0 has-[[role=status]:empty]:mt-0 has-[[role=status]:empty]:h-0 text-base text-pacamara-primary/80 dark:text-white/70 [overflow-wrap:anywhere]">
         <span role="status" class="me-1" />
         <button
           type="button"
