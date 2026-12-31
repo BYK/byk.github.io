@@ -77,7 +77,6 @@ const API = new URL(import.meta.url).origin;
 const SIGNED_IN_KEY = "site-comments:did";
 const OWNER_KEY = "site-comments:owner";
 const NAME_KEY = "site-comments:name";
-const EMAIL_KEY = "site-comments:email";
 const MAX_TEXT = 3000;
 const BLUESKY = "https://bsky.social";
 /** How long signing in may take for the comment to still be posted by itself afterwards. */
@@ -406,7 +405,10 @@ class SiteComments extends Base {
   private guest = mail.getGuest();
   private confirm = mail.getConfirm();
   private name = localStorage.getItem(NAME_KEY) ?? "";
-  private email = localStorage.getItem(EMAIL_KEY) ?? "";
+  private email = mail.getEmail() ?? "";
+  /** Asking for the address, because we don't know it or because they want to use another. */
+  private askEmail = !this.email;
+  private stopListening: (() => void) | null = null;
   /** Makes Chrome's proof of an email address good for one comment. */
   private proofNonce = "";
 
@@ -447,7 +449,22 @@ class SiteComments extends Base {
     Object.assign(this, JSON.parse(saved) as Unsent);
   }
 
+  connectedCallback() {
+    this.stopListening ??= mail.onAddressChange(() => {
+      const email = mail.getEmail() ?? "";
+      const { guest } = this;
+      this.guest = mail.getGuest();
+      if (email === this.email && guest?.token === this.guest?.token) return;
+      this.email = email;
+      this.askEmail = !email;
+      if (this.settings && !this.busy) this.render();
+    });
+    super.connectedCallback();
+  }
+
   disconnectedCallback() {
+    this.stopListening?.();
+    this.stopListening = null;
     this.passages?.remove();
     this.passages = null;
   }
@@ -591,7 +608,8 @@ class SiteComments extends Base {
         emailed?: boolean;
       }>("/email/comment", { ...comment, ...extra, page: subject, name, email }, guest?.token);
       localStorage.setItem(NAME_KEY, name);
-      localStorage.setItem(EMAIL_KEY, email);
+      this.askEmail = false;
+      if (!guest) mail.setEmail(email);
       this.proofNonce = "";
       if (session) mail.setGuest((this.guest = session));
       if (receipt) mail.addReceipt(receipt);
@@ -714,24 +732,28 @@ class SiteComments extends Base {
       };
       return h("label", {}, h("span", {}, label), input);
     };
-    const { guest } = this;
+    const { guest, askEmail } = this;
+    const address = guest?.email ?? (askEmail ? null : this.email);
     const website = h("input", { name: "website", tabIndex: -1, autocomplete: "off" });
     const form = h(
       "form",
       { class: "guest" },
       field("Name", "name", { autocomplete: "name", maxLength: 60 }),
-      !guest && field("Email (never shown)", "email", { type: "email", autocomplete: "email" }),
+      !address && field("Email (never shown)", "email", { type: "email", autocomplete: "email" }),
       h("div", { class: "trap", ariaHidden: "true" }, website),
       h("button", { type: "submit", class: "primary", disabled: this.busy }, this.busy ? "One moment…" : "Post comment"),
       guest &&
         this.button("Sign out", async () => {
-          mail.setGuest(null);
           this.guest = null;
+          this.email = "";
+          this.askEmail = true;
+          mail.setEmail("");
+          mail.setGuest(null);
           await api("/email/signout", {}, guest.token);
         }),
     );
     let proof: HTMLInputElement | null = null;
-    if (!guest && mail.isNative()) {
+    if (!address && mail.isNative()) {
       const add = () => {
         proof ??= form.appendChild(mail.proofField(this.proofNonce));
       };
@@ -759,7 +781,17 @@ class SiteComments extends Base {
     return h(
       "div",
       { class: "who" },
-      guest && h("p", { class: "hint" }, `Commenting as ${guest.email}, which is never shown.`),
+      address &&
+        h(
+          "p",
+          { class: "hint" },
+          `Commenting as ${address}, which is never shown. `,
+          !guest &&
+            this.button("Change", async () => {
+              this.askEmail = true;
+              requestAnimationFrame(() => this.root.querySelector<HTMLInputElement>("[type=email]")?.select());
+            }),
+        ),
       form,
       !guest && h("p", { class: "or" }, "or"),
       !guest &&

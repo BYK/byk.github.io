@@ -38,6 +38,7 @@ import {
   postAsGuest,
   refuse,
   signOut,
+  subscribe,
 } from "./people";
 import { finishCheck, startCheck } from "./providers";
 
@@ -506,6 +507,8 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       await claim(env, request, await readJson(request));
       ctx.waitUntil(recordPages(env));
       return json({ ok: true });
+    case "POST /email/subscribe":
+      return json({ subscribed: await subscribe(env, request, await readJson(request)) });
     case "POST /email/refuse":
       await refuse(env, await readJson(request));
       return json({ ok: true });

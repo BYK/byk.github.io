@@ -20,6 +20,7 @@ export interface Confirm {
   emailed: boolean;
 }
 
+const EMAIL_KEY = "site-comments:email";
 const GUEST_KEY = "site-comments:guest";
 const RECEIPTS_KEY = "site-comments:receipts";
 const CONFIRM_KEY = "site-comments:confirm";
@@ -30,7 +31,29 @@ const write = (storage: Storage, key: string, value: unknown) =>
   value === null ? storage.removeItem(key) : storage.setItem(key, JSON.stringify(value));
 
 export const getGuest = () => read<Guest>(localStorage, GUEST_KEY);
-export const setGuest = (guest: Guest | null) => write(localStorage, GUEST_KEY, guest);
+export const setGuest = (guest: Guest | null) => {
+  write(localStorage, GUEST_KEY, guest);
+  tell(GUEST_KEY);
+};
+/**
+ * The address that this browser uses, so that nobody has to type it twice. It proves nothing.
+ * Null if there has never been one, and "" once somebody has signed out.
+ */
+export const getEmail = () => localStorage.getItem(EMAIL_KEY);
+export const setEmail = (email: string) => {
+  localStorage.setItem(EMAIL_KEY, email);
+  tell(EMAIL_KEY);
+};
+/** Browsers only tell other tabs about a change, so tell the rest of this page too. */
+const tell = (key: string) => window.dispatchEvent(new StorageEvent("storage", { key }));
+/** Call back when the address or the guest changes, in any tab. Returns a way to stop. */
+export function onAddressChange(changed: () => void): () => void {
+  const listen = ({ key }: StorageEvent) => {
+    if (key === EMAIL_KEY || key === GUEST_KEY) changed();
+  };
+  window.addEventListener("storage", listen);
+  return () => window.removeEventListener("storage", listen);
+}
 export const getConfirm = () => read<Confirm>(sessionStorage, CONFIRM_KEY);
 export const setConfirm = (confirm: Confirm | null) => write(sessionStorage, CONFIRM_KEY, confirm);
 /** Each one shows that a comment was posted from this browser. */

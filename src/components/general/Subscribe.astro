@@ -50,6 +50,7 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
         <form
           action={`https://app.loops.so/api/newsletter-form/${config.loopsFormId}`}
           method="post"
+          data-comments={config.comments}
           class:list={[
             "flex flex-row flex-wrap gap-3 text-base",
             !card && "w-full max-w-md lg:w-auto lg:flex-nowrap",
@@ -92,6 +93,9 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
 }
 
 <script>
+  // Comments use the same address, so that nobody has to type or confirm it twice.
+  import * as mail from "../../../workers/comments/widget/email";
+
   // The address this browser signed up with. Whether it was confirmed is only
   // known to Loops, so never claim more than "signed up".
   const KEY = "subscribed-email";
@@ -107,6 +111,92 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
   const roots = () =>
     document.querySelectorAll<HTMLElement>("[data-subscribe]");
 
+  async function comments<T>(
+    form: HTMLFormElement,
+    path: string,
+    body?: object,
+    token?: string,
+  ): Promise<T> {
+    const response = await fetch(`${form.dataset.comments}/email/${path}`, {
+      method: body ? "POST" : "GET",
+      headers: {
+        ...(body && { "content-type": "application/json" }),
+        ...(token && { authorization: `Bearer ${token}` }),
+      },
+      body: body && JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  // Sign up an address that has been confirmed for comments, or that Chrome has
+  // just confirmed. False if it needs the usual link.
+  async function subscribeConfirmed(form: HTMLFormElement, data: FormData) {
+    const email = String(data.get("email")).trim().toLowerCase();
+    try {
+      let guest = mail.getGuest();
+      const proof = data.get("proof");
+      if (proof && guest?.email !== email) {
+        const nonce = form.querySelector<HTMLInputElement>("[name=proof]")!
+          .nonce;
+        ({ session: guest } = await comments<{ session: mail.Guest }>(
+          form,
+          "confirm",
+          { proof, nonce, receipts: mail.getReceipts() },
+        ));
+        mail.setGuest(guest);
+      }
+      if (guest?.email !== email) return false;
+      const source = data.get("source");
+      const answer = await comments<{ subscribed: boolean }>(
+        form,
+        "subscribe",
+        { source },
+        guest.token,
+      );
+      return answer.subscribed;
+    } catch (error) {
+      console.error("subscribe", error);
+      return false;
+    }
+  }
+
+  // Chrome puts its proof in this field when the form is submitted.
+  document.addEventListener("focusin", async (event) => {
+    const form = (event.target as Element).closest<HTMLFormElement>(
+      "[data-subscribe] form",
+    );
+    if (!form || !mail.isNative() || form.dataset.proof) return;
+    form.dataset.proof = "asked";
+    try {
+      const { nonce } = await comments<{ nonce: string }>(form, "nonce");
+      form.append(mail.proofField(nonce));
+    } catch (error) {
+      console.error("subscribe", error);
+    }
+  });
+
+  function signedUp(root: HTMLElement, email: string, message: string) {
+    localStorage.setItem(KEY, email);
+    mail.setEmail(email);
+    roots().forEach((other) => show(other, true, `Signed up as ${email}.`));
+    show(root, true, message);
+    root
+      .querySelector<HTMLElement>("[data-subscribe-change]")!
+      .focus({ preventScroll: true });
+  }
+
+  // Fill in the address that they use for comments, unless they typed one.
+  function fillIn() {
+    const email = mail.getGuest()?.email ?? mail.getEmail() ?? "";
+    roots().forEach((root) => {
+      const input = root.querySelector<HTMLInputElement>("[type=email]")!;
+      if (input.value === input.defaultValue)
+        input.value = input.defaultValue = email;
+    });
+  }
+  mail.onAddressChange(fillIn);
+
   // Delegated, because view transitions replace the page but not this script.
   document.addEventListener("submit", async (event) => {
     const form = event.target as HTMLFormElement;
@@ -114,23 +204,34 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
     if (!root) return;
     event.preventDefault();
 
+    // Chrome fills the proof in around now, if it has one.
+    if (form.querySelector("[name=proof]"))
+      await new Promise((resolve) => setTimeout(resolve));
     const data = new FormData(form);
     const email = String(data.get("email"));
     const button = form.querySelector("button")!;
     button.disabled = true;
     show(root, false, "");
     try {
+      if (await subscribeConfirmed(form, data)) {
+        signedUp(root, email, `Signed up as ${email}.`);
+        button.disabled = false;
+        return;
+      }
+      // Loops has no use for it. It works once, so the next try needs another.
+      data.delete("proof");
+      form.querySelector("[name=proof]")?.remove();
+      delete form.dataset.proof;
       const response = await fetch(form.action, {
         method: "POST",
         body: new URLSearchParams(data as any),
       });
       if (response.ok) {
-        localStorage.setItem(KEY, email);
-        roots().forEach((other) => show(other, true, `Signed up as ${email}.`));
-        show(root, true, `Almost there. Check ${email} for a link to confirm.`);
-        root
-          .querySelector<HTMLElement>("[data-subscribe-change]")!
-          .focus({ preventScroll: true });
+        signedUp(
+          root,
+          email,
+          `Almost there. Check ${email} for a link to confirm.`,
+        );
       } else if (response.status === 429) {
         show(root, false, "Too many tries. Please wait a minute and retry.");
       } else {
@@ -158,7 +259,10 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
 
   document.addEventListener("astro:page-load", () => {
     const email = localStorage.getItem(KEY);
-    if (email)
+    if (email) {
       roots().forEach((root) => show(root, true, `Signed up as ${email}.`));
+      if (mail.getEmail() === null) mail.setEmail(email);
+    }
+    fillIn();
   });
 </script>
