@@ -3,6 +3,7 @@
  * Because the list comes from there, new albums show up without building the blog again.
  */
 import { setUpComments } from "./photo-comments";
+import { setUpStage } from "./photo-stage";
 
 interface Photo {
   id: string;
@@ -157,6 +158,8 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string, top: n
       setImage(image, origin, slug, photos[index], widths, widths.at(-1)!);
       image.alt = `Photo ${describePhoto(index).place}`;
     },
+    ratio: (index) => photos[index].width / photos[index].height,
+    tile: (index) => list.children[index]?.getBoundingClientRect(),
     thumbnail: (index) =>
       list.children[index]?.querySelector("img")?.currentSrc ||
       imageUrl(origin, slug, photos[index], widths[0]),
@@ -176,7 +179,7 @@ async function showAlbum(root: HTMLElement, origin: string, slug: string, top: n
       grid.growTo(index + 1);
       const link = list.children[index] as HTMLElement;
       link.focus({ preventScroll: true });
-      link.scrollIntoView({ block: "nearest" });
+      link.scrollIntoView({ block: "nearest", behavior: "instant" });
     },
   });
 
@@ -237,6 +240,9 @@ interface Slides {
   count: number;
   id(index: number): string;
   fill(image: HTMLImageElement, index: number): void;
+  ratio(index: number): number;
+  /** Where the photo is on the page, if it has been added yet. */
+  tile(index: number): DOMRect | undefined;
   /** A small version, usually one the page has already loaded. */
   thumbnail(index: number): string;
   caption(index: number): string;
@@ -248,7 +254,7 @@ interface Slides {
 }
 
 function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
-  let image = find<HTMLImageElement>(dialog, "img");
+  const stage = setUpStage(find(dialog, "[data-stage]"));
   const caption = find(dialog, "[data-caption]");
   const details = find(dialog, "[data-details]");
   const previous = find<HTMLButtonElement>(dialog, "[data-prev]");
@@ -262,14 +268,11 @@ function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
   function show(index: number) {
     if (index < 0 || index >= slides.count) return;
     current = index;
-    // Browsers keep showing the old photo until the next one has loaded, so start with a new
-    // element, and show the thumbnail behind it in the meantime.
-    const fresh = document.createElement("img");
-    fresh.style.backgroundImage = `url("${slides.thumbnail(index)}")`;
-    fresh.addEventListener("load", () => (fresh.style.backgroundImage = ""), { once: true });
-    slides.fill(fresh, index);
-    image.replaceWith(fresh);
-    image = fresh;
+    const opener = dialog.open ? undefined : slides.tile(index);
+    if (!dialog.open) stage.clear();
+    const full = new Image();
+    slides.fill(full, index);
+    stage.show({ full, thumbnail: slides.thumbnail(index), ratio: slides.ratio(index) }, opener);
     caption.textContent = slides.caption(index);
     showDetails(index);
     previous.disabled = index === 0;
@@ -308,6 +311,8 @@ function setUpViewer(dialog: HTMLDialogElement, slides: Slides) {
     document.documentElement.classList.remove("overflow-hidden");
     setHash("");
     slides.closed(current);
+    const tile = slides.tile(current);
+    if (tile) stage.leaveTo(tile);
   });
   // Arrow keys and swipes in the comments belong to whoever is writing or scrolling there.
   const inComments = (event: Event) => (event.target as Element).closest("[data-comments]") !== null;
