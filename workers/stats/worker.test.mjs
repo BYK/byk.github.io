@@ -1,74 +1,87 @@
+/** Runs the real Worker in workerd, with a pretend Sentry. */
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, mock, test } from "node:test";
+import { readFile } from "node:fs/promises";
+import { after, before, beforeEach, test } from "node:test";
+import { getTunnelPath } from "@sentry/core";
+import { build } from "esbuild";
+import { Miniflare, Response } from "miniflare";
 import config from "../../src/config.mjs";
-import worker from "./worker.js";
 
-const DSN = "https://abc@o1.ingest.us.sentry.io/2";
-const URL = "https://byk.im/hello";
-const realDsn = config.sentryDsn;
-let sent;
+const ADDRESS = "203.0.113.7";
+const PAGE = `https://byk.im${getTunnelPath(config.sentryDsn)}`;
+let mf, sent;
 
-beforeEach(() => {
-  config.sentryDsn = DSN;
-  sent = [];
-  mock.method(globalThis, "fetch", async (url, init) => {
-    sent.push({
-      url: String(url),
-      headers: new Headers(init.headers),
-      body: await new Response(init.body).text(),
-    });
-    return new Response("{}", { headers: { "x-sentry-rate-limits": "60::organization" } });
+before(async () => {
+  const { outputFiles } = await build({
+    entryPoints: ["worker.js"],
+    bundle: true,
+    write: false,
+    format: "esm",
+    conditions: ["workerd", "worker", "browser"],
+    external: ["node:*", "cloudflare:*"],
+    logLevel: "error",
   });
+  mf = new Miniflare({
+    modules: true,
+    script: outputFiles[0].text,
+    compatibilityDate: "2026-08-01",
+    compatibilityFlags: ["nodejs_compat"],
+    async outboundService(request) {
+      sent.push({ url: request.url, headers: [...request.headers], body: await request.text() });
+      return new Response("{}", { headers: { "x-sentry-rate-limits": "60::organization" } });
+    },
+  });
+  await mf.ready;
 });
-afterEach(() => {
-  config.sentryDsn = realDsn;
-  mock.restoreAll();
-});
+beforeEach(() => (sent = []));
+after(() => mf.dispose());
 
-const post = (dsn, headers = {}) => {
-  const body = `${JSON.stringify({ dsn })}\n{"type":"event"}\n{}`;
-  return worker.fetch(
-    new Request(URL, {
-      method: "POST",
-      body,
-      headers: { "content-length": String(body.length), ...headers },
-    }),
-  );
-};
+const get = (headers) => mf.dispatchFetch(PAGE, { headers });
+/** Over a real connection, because the tunnel needs the content-length that browsers send. */
+const post = async (dsn, headers) =>
+  fetch(new URL(new URL(PAGE).pathname, await mf.ready), {
+    method: "POST",
+    body: `${JSON.stringify({ dsn })}\n{"type":"event"}\n{}`,
+    headers,
+  });
+
+test("is routed to the path that the browser SDK uses", async () => {
+  const wrangler = await readFile("wrangler.jsonc", "utf8");
+  assert.ok(wrangler.includes(`"pattern": "${PAGE.replace("https://", "")}"`), PAGE);
+});
 
 test("tells a new visitor from one who was here today", async () => {
-  const first = await worker.fetch(new Request(URL));
+  const first = await get();
   assert.equal((await first.json()).firstToday, true);
   assert.equal(first.headers.get("cache-control"), "private, no-cache");
 
   const seen = first.headers.get("last-modified");
-  const again = await worker.fetch(new Request(URL, { headers: { "if-modified-since": seen } }));
-  assert.equal((await again.json()).firstToday, false);
+  assert.equal((await (await get({ "if-modified-since": seen })).json()).firstToday, false);
 
   const yesterday = new Date(Date.parse(seen) - 1000).toUTCString();
-  const nextDay = await worker.fetch(
-    new Request(URL, { headers: { "if-modified-since": yesterday } }),
-  );
-  assert.equal((await nextDay.json()).firstToday, true);
+  assert.equal((await (await get({ "if-modified-since": yesterday })).json()).firstToday, true);
+  assert.equal(sent.length, 0);
 });
 
 test("passes measurements on to our project without the visitor's address", async () => {
-  const response = await post(DSN, {
-    "cf-connecting-ip": "203.0.113.7",
-    "x-forwarded-for": "203.0.113.7",
-    cookie: "a=b",
+  const response = await post(config.sentryDsn, {
+    "cf-connecting-ip": ADDRESS,
+    "x-forwarded-for": ADDRESS,
+    cookie: "secret=1",
+    "user-agent": "Firefox",
   });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("x-sentry-rate-limits"), "60::organization");
+  await response.text();
   assert.equal(sent.length, 1);
-  assert.match(sent[0].url, /^https:\/\/o1\.ingest\.us\.sentry\.io\/api\/2\/envelope\//);
+  const { host, pathname } = new URL(config.sentryDsn);
+  assert.ok(sent[0].url.startsWith(`https://${host}/api${pathname}/envelope/`), sent[0].url);
   assert.match(sent[0].body, /"type":"event"/);
-  assert.doesNotMatch(JSON.stringify([...sent[0].headers]), /203\.0\.113\.7|a=b/);
+  assert.match(JSON.stringify(sent[0].headers), /Firefox/);
+  assert.doesNotMatch(JSON.stringify(sent[0].headers), /203\.0\.113\.7|secret=1/);
 });
 
-test("refuses other projects, and everything while no project is set", async () => {
+test("refuses other projects", async () => {
   assert.equal((await post("https://abc@o1.ingest.us.sentry.io/3")).status, 403);
-  config.sentryDsn = "";
-  assert.equal((await post(DSN)).status, 500);
   assert.equal(sent.length, 0);
 });

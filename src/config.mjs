@@ -15,9 +15,6 @@ export default {
   // Page views, errors and page speed, in Sentry. Meant to be public. "" turns them off.
   sentryDsn:
     "https://64738c0561e2134641d35653a448c73c@o275100.ingest.us.sentry.io/4512698631127040",
-  // Where on this site the browser sends them, so that ad blockers leave them alone. The Worker
-  // in workers/stats answers here, and its wrangler.jsonc has the same path.
-  statsPath: "/hello",
   // Lets Chrome confirm commenters' email addresses. See workers/comments/README.md.
   // Runs out on 2 March 2027.
   chromeTrialToken:

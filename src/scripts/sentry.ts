@@ -3,6 +3,7 @@ import {
   browserTracingIntegration,
   captureConsoleIntegration,
   captureException,
+  flush,
   getGlobalScope,
   init,
   metrics,
@@ -15,13 +16,12 @@ let visitor: Promise<{ firstToday?: boolean; country?: string }>;
 let described: string[] = [];
 
 export function start(early: unknown[]) {
-  init({
+  const client = init({
     dsn: config.sentryDsn,
-    tunnel: config.statsPath,
+    // To a path on this site, so that ad blockers leave it alone. See workers/stats.
+    tunnel: true,
     integrations: [
-      browserTracingIntegration({
-        shouldCreateSpanForRequest: (url) => !url.endsWith(config.statsPath),
-      }),
+      browserTracingIntegration(),
       // The gallery and the comments catch their errors and log them.
       captureConsoleIntegration({ levels: ["error"] }),
     ],
@@ -37,7 +37,9 @@ export function start(early: unknown[]) {
       urlQueryParams: { allow: ["album", "utm_source", "utm_medium", "utm_campaign"] },
     },
   });
-  visitor = fetch(config.statsPath, { signal: AbortSignal.timeout(3000) })
+  // The same path, which only the SDK knows.
+  const path = client!.getOptions().tunnel!;
+  visitor = fetch(path, { signal: AbortSignal.timeout(3000) })
     .then((response) => response.json())
     .catch(() => ({}));
   for (const problem of early) captureException(problem);
@@ -53,6 +55,8 @@ export async function pageView(attributes: Attributes, first: boolean) {
   const { firstToday, country } = await visitor;
   if (country) scope.setAttribute("country", country);
   metrics.count("page_view", 1, { attributes: { first_today: first && firstToday === true } });
+  // Now, because some browsers drop what is sent while somebody leaves the page.
+  void flush();
 }
 
 export const count = (name: string, attributes: Attributes) =>

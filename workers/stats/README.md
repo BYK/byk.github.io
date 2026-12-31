@@ -1,18 +1,22 @@
-# byk.im/hello
+# byk-stats
 
 The small Cloudflare Worker that helps [the blog](https://byk.im) count its readers in
 [Sentry](https://sentry.io). The browser side is `src/scripts/analytics.ts` and `sentry.ts`.
 
-- **What it does:** passes what the browser measured on to our Sentry project, because ad blockers
-  stop requests to Sentry itself. It also tells the browser its country and whether it has been
-  here today.
+- **What it does:** it is the server half of Sentry's
+  [automatic tunnel](https://docs.sentry.io/platforms/javascript/guides/cloudflare/configuration/tunneling/),
+  which the static site doesn't have. The browser sends what it measured to a path on `byk.im`,
+  because ad blockers stop requests to Sentry itself, and `serveTunnelIntegration` passes it on. At
+  the same path, it tells the browser its country and whether it has been here today.
 - **What it doesn't do:** set cookies, store anything, or pass on the visitor's IP address.
 
 ## Deploys
 
-Cloudflare deploys it when this folder or `src/config.mjs` changes on `master`. The Sentry project's
-DSN is `sentryDsn` in `src/config.mjs`, for both the browser and this Worker. An empty one turns
-everything off.
+Cloudflare deploys it when this folder or `src/config.mjs` changes on `master`. `sentryDsn` in
+`src/config.mjs` is the DSN for both the browser and this Worker.
+
+The path (`/dvtyhh`) is a hash of the DSN, so **changing the DSN also changes the route** in
+`wrangler.jsonc`. `pnpm test` fails until they match, and says what it should be.
 
 ## What ends up in Sentry
 

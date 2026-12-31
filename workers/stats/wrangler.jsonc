@@ -3,7 +3,10 @@
   "name": "byk-stats",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
-  // Only this one path of the blog. The same as statsPath in src/config.mjs.
-  "routes": [{ "pattern": "byk.im/hello", "zone_name": "byk.im" }],
+  // Sentry needs AsyncLocalStorage.
+  "compatibility_flags": ["nodejs_compat"],
+  // Only the one path that the browser SDK makes from sentryDsn with `tunnel: true`. It changes
+  // with the DSN, and the tests check that it is right.
+  "routes": [{ "pattern": "byk.im/dvtyhh", "zone_name": "byk.im" }],
   "observability": { "enabled": true },
 }

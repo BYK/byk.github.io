@@ -7,9 +7,12 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "@sentry/core": "^11.30.0"
+    "@sentry/cloudflare": "^11.30.0"
   },
   "devDependencies": {
+    "@sentry/core": "^11.30.0",
+    "esbuild": "^0.28.2",
+    "miniflare": "^4.20260730.0",
     "wrangler": "^4.100.0"
   },
   "pnpm": {
