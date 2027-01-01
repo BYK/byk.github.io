@@ -35,7 +35,21 @@ blockquote button:hover { text-decoration: underline; }
   background: var(--comments-background, Canvas); color: inherit; box-shadow: 0 4px 20px rgb(0 0 0 / 0.25);
 }
 .select { font-size: 0.9375rem; font-weight: 700; padding: 0.5rem 1rem; border-radius: 2rem; background: var(--button); color: var(--button-text); }
-.card { inset: auto; width: min(26rem, calc(100vw - 1rem)); max-height: 60vh; overflow: auto; border-radius: 12px; padding: 0.25rem 1.25rem; }
+.card { inset: auto; width: min(26rem, calc(100vw - 1rem)); max-height: min(70vh, 36rem); overflow: auto; overscroll-behavior: contain; scroll-padding: 3.5rem 0 1rem; border-radius: 12px; padding: 0 1.25rem 1.25rem; }
+.card.sheet {
+  position: fixed; inset: auto 0 var(--covered, 0px); width: 100%; max-width: none; max-height: calc(var(--visible, 100dvh) * 0.7);
+  border-width: 1px 0 0; border-radius: 16px 16px 0 0; padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+}
+.card .top {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  margin: 0 -1.25rem; padding: 0.5rem 1.25rem; background: inherit;
+}
+.card h2 { font-size: 1rem; margin: 0; }
+.card .about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.card.beside .about { display: none; }
+.card .composer { margin-top: 0.75rem; }
+.card textarea { min-height: 4.5rem; }
+.card > .secondary { margin-top: 0.5rem; }
 .to { color: var(--muted); }
 .comment footer, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.25rem; }
 .waiting { margin-top: 1.5rem; padding: 1rem 1.25rem; border: 1px dashed var(--line); border-radius: 12px; }
