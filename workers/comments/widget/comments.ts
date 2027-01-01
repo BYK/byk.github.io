@@ -8,7 +8,7 @@
  */
 import type { Account } from "./auth";
 import * as mail from "./email";
-import { Passages, type Quote } from "./passages";
+import { Passages, redraw, type Quote } from "./passages";
 import css from "./style";
 
 interface Comment {
@@ -30,11 +30,19 @@ interface Bluesky {
   reposts: number;
   posts: Post[];
 }
+interface Below {
+  draft: string;
+  quote: Quote | null;
+  replyTo: Comment | null;
+}
 /** A comment that is still being written, kept while its author is away to sign in. */
 interface Unsent {
   draft: string;
   quote: Quote | null;
   replyTo: Comment | null;
+  /** If they were writing next to the text, the passage that was about, and what was in the form under the post. */
+  passage: Quote | null;
+  below: Below | null;
   sendUntil: number;
 }
 /** A comment on its way to wherever it is kept. */
@@ -363,20 +371,9 @@ abstract class Base extends HTMLElement {
   }
 
   protected render() {
-    // Redrawing must not interrupt someone who is typing.
-    const typing = this.root.activeElement;
-    const field = typing instanceof HTMLTextAreaElement || typing instanceof HTMLInputElement;
-    this.root.replaceChildren(
-      h("style", {}, css),
-      ...(this.view().filter(Boolean) as Node[]),
+    redraw(this.root, () =>
+      this.root.replaceChildren(h("style", {}, css), ...(this.view().filter(Boolean) as Node[])),
     );
-    if (field) {
-      const same = this.root.querySelector<HTMLTextAreaElement | HTMLInputElement>(
-        typing.name ? `[name="${typing.name}"]` : typing.localName,
-      );
-      same?.focus({ preventScroll: true });
-      same?.setSelectionRange(typing.selectionStart, typing.selectionEnd);
-    }
   }
 
   protected messages() {
@@ -406,6 +403,14 @@ class SiteComments extends Base {
   private replyTo: Comment | null = null;
   private draft = "";
   private quote: Quote | null = null;
+  /** The passage whose card is open. The form is on that card then, instead of under the post. */
+  private passage: Quote | null = null;
+  /** What was in the form under the post when the card opened. */
+  private below: Below | null = null;
+  /** What people started to write on other cards, by passage. */
+  private drafts = new Map<string, string>();
+  /** Whether the card has the form, or only a button for it. */
+  private writing = false;
   /** Until when the restored draft should be posted as soon as we know who wrote it. */
   private sendUntil = 0;
   private passages: Passages | null = null;
@@ -434,7 +439,9 @@ class SiteComments extends Base {
     const subject =
       this.getAttribute("subject") ?? canonical ?? location.origin + location.pathname;
     if (subject === this.subject) return;
+    this.passages?.close();
     this.saveDraft();
+    this.drafts.clear();
     Object.assign(this, { subject, draft: "", quote: null, sendUntil: 0, replyTo: null, comments: [], waiting: [], pending: 0, bluesky: { likes: 0, reposts: 0, posts: [] } });
     this.error = this.notice = "";
     if (subject) await super.start();
@@ -445,11 +452,11 @@ class SiteComments extends Base {
     return this.getAttribute("thread") ?? link?.getAttribute("href") ?? "";
   }
   private get unsent(): Unsent {
-    const { draft, quote, replyTo } = this;
-    return { draft, quote, replyTo, sendUntil: 0 };
+    const { draft, quote, replyTo, passage, below } = this;
+    return { draft, quote, replyTo, passage, below, sendUntil: 0 };
   }
   private saveDraft(unsent = this.unsent, subject = this.subject) {
-    if (!subject || !(unsent.draft.trim() || unsent.quote)) return;
+    if (!subject || !(unsent.draft.trim() || unsent.quote || unsent.below?.draft)) return;
     sessionStorage.setItem(`site-comments:unsent:${subject}`, JSON.stringify(unsent));
   }
   private restoreDraft() {
@@ -490,32 +497,90 @@ class SiteComments extends Base {
   }
 
   private focusComposer() {
-    this.passages?.close();
     requestAnimationFrame(() => {
-      this.root.querySelector(".composer")?.scrollIntoView({ block: "center" });
-      this.root.querySelector("textarea")?.focus({ preventScroll: true });
+      const area = (this.passage ? this.passages!.root : this.root).querySelector("textarea");
+      (this.passage ? area : this.root.querySelector(".composer"))?.scrollIntoView({ block: this.passage ? "nearest" : "center" });
+      area?.focus({ preventScroll: true });
     });
+  }
+
+  protected render() {
+    super.render();
+    this.passages?.draw();
+  }
+
+  /** Open the card next to a passage. What they were writing elsewhere is kept. */
+  private openPassage(quote: Quote, writing: boolean) {
+    if (this.busy) return;
+    this.leavePassage();
+    const { draft, replyTo, quote: about } = this;
+    const kept = this.drafts.get(quote.exact) ?? "";
+    this.error = this.notice = "";
+    Object.assign(this, { below: { draft, replyTo, quote: about }, passage: quote, quote, replyTo: null, draft: kept });
+    this.writing = writing || kept !== "";
+    if (!this.passages!.open(quote)) this.leavePassage();
+    this.render();
+    if (writing) this.focusComposer();
+  }
+
+  /** Put back the form under the post. */
+  private leavePassage() {
+    const { passage, below } = this;
+    if (!passage) return;
+    this.drafts.set(passage.exact, this.draft);
+    Object.assign(this, { passage: null, below: null, draft: "", quote: null, replyTo: null, ...below });
+    this.error = this.notice = "";
+  }
+
+  /** What goes on the card. */
+  private card(): Node[] {
+    const here = this.passages!.here;
+    const { roots, replies } = this.group(this.comments);
+    const chosen = roots.filter((c) => here.includes(c.uri) || replies.get(c.uri)?.some((r) => here.includes(r.uri)));
+    const items = chosen.flatMap((c) => [c, ...(replies.get(c.uri) ?? [])]);
+    const { exact } = this.passage!;
+    return [
+      h(
+        "div",
+        { class: "top" },
+        h("h2", {}, items.length ? plural(items.length, "comment") : "New comment"),
+        h("button", { type: "button", class: "link", onclick: () => this.passages!.close() }, "Close"),
+      ),
+      h("blockquote", { class: "about" }, shorten(exact)),
+      items.length > 0 &&
+        h(
+          "ol",
+          {},
+          // The passage is marked in the text, so only say so if a comment is about a different part.
+          ...this.threads(items, (c, replyTo) => this.comment(c.quote?.exact === exact ? { ...c, quote: null } : c, replyTo, true)),
+        ),
+      this.messages(),
+      this.confirmation(),
+      this.writing || !this.open
+        ? this.composer()
+        : this.button(
+            items.length ? "Add a comment" : "Write another",
+            async () => {
+              this.writing = true;
+              this.focusComposer();
+            },
+            "secondary",
+          ),
+    ].filter(Boolean) as Node[];
   }
 
   /** Bring the highlights in the text in line with the comments. */
   private markPassages() {
     const article = document.querySelector(this.getAttribute("passages") || "site-comments-none");
     if (!article || !this.isConnected) return;
-    this.passages ??= new Passages(
-      article,
-      this,
-      (quote) => {
-        Object.assign(this, { quote, replyTo: null });
+    this.passages ??= new Passages(article, this, {
+      choose: (quote, write) => this.openPassage(quote, write),
+      show: () => (this.passage ? this.card() : []),
+      closed: () => {
+        this.leavePassage();
         this.render();
-        this.focusComposer();
       },
-      (uris) => {
-        const { roots, replies } = this.group(this.comments);
-        const chosen = roots.filter((c) => uris.includes(c.uri) || replies.get(c.uri)?.some((r) => uris.includes(r.uri)));
-        const items = chosen.flatMap((c) => [c, ...(replies.get(c.uri) ?? [])]);
-        return h("ol", {}, ...this.threads(items, (c, replyTo) => this.comment(c, replyTo)));
-      },
-    );
+    });
     const quotes = this.comments.flatMap((c) => (c.quote ? [[c.uri, c.quote] as const] : []));
     this.passages.update(new Map(quotes), this.open);
   }
@@ -527,7 +592,14 @@ class SiteComments extends Base {
         ? import("./auth").then((auth) => auth.restore(API, this.metadata))
         : null;
     await this.refresh();
-    if (location.hash === "#comments") requestAnimationFrame(() => this.scrollIntoView());
+    if (this.passage && !this.passages?.open(this.passage)) {
+      // The text has changed, so carry on under the post.
+      const { draft, quote, replyTo } = this;
+      this.leavePassage();
+      Object.assign(this, { draft, quote, replyTo });
+    }
+    this.writing = this.passage !== null;
+    if (location.hash === "#comments" && !this.passage) requestAnimationFrame(() => this.scrollIntoView());
     if (restoring) {
       this.restoring = true;
       this.render();
@@ -654,11 +726,13 @@ class SiteComments extends Base {
 
   /** `write` puts the comment where its author keeps them, and says whether it is shown. */
   private async post(write = this.writeRecord) {
-    const { subject, thread, draft, quote, replyTo, unsent } = this;
+    const { subject, thread, draft, quote, replyTo, passage, unsent } = this;
     const text = draft.trim();
     if (!text) return;
     // The page may move on to another photo while this is being sent.
     const here = () => this.subject === subject;
+    // Or they may have closed the card.
+    const sameForm = () => here() && this.passage === passage;
     this.draft = "";
     let sent: Awaited<ReturnType<typeof write>>;
     try {
@@ -671,11 +745,17 @@ class SiteComments extends Base {
         target: quote ? { source: subject, selector: { type: "TextQuoteSelector", ...quote } } : undefined,
       });
     } catch (error) {
-      if (here()) this.draft = draft;
+      if (sameForm()) this.draft = draft;
+      else if (here() && passage) this.drafts.set(passage.exact, draft);
+      else if (here() && this.below) this.below.draft = draft;
       else this.saveDraft(unsent, subject);
       throw error;
     }
-    if (here()) this.replyTo = this.quote = null;
+    if (sameForm()) {
+      this.replyTo = null;
+      this.quote = passage;
+      this.writing = false;
+    }
     // From here the comment exists, so a problem must not look like a failed post.
     try {
       const status = await sent();
@@ -743,7 +823,7 @@ class SiteComments extends Base {
     await this.refresh();
   }
 
-  private comment(c: Comment, replyTo?: string) {
+  private comment(c: Comment, replyTo?: string, onCard = false) {
     const mine = [this.account?.did, this.guest?.person].includes(c.did);
     const moderate = this.canModerate && !mine;
     // We only have permission for our own kind of record.
@@ -752,7 +832,8 @@ class SiteComments extends Base {
       c,
       [
         this.button("Reply", async () => {
-          Object.assign(this, { replyTo: c, quote: null });
+          if (!onCard) this.passages?.close();
+          Object.assign(this, { replyTo: c, quote: null, writing: true });
           this.focusComposer();
         }),
         mine && ours && this.button("Delete", () => this.deleteOwn(c)),
@@ -760,7 +841,7 @@ class SiteComments extends Base {
         moderate && this.button("Block", () => this.moderate("block", c.did)),
       ],
       replyTo,
-      this.passages?.has(c.uri) ? () => this.passages?.scrollTo(c.uri) : undefined,
+      !onCard && c.quote && this.passages?.has(c.uri) ? () => this.openPassage(c.quote!, false) : undefined,
     );
   }
 
@@ -985,9 +1066,11 @@ class SiteComments extends Base {
           `Replying to ${nameOf(this.replyTo)} `,
           this.button("Cancel", async () => {
             this.replyTo = null;
+            this.quote = this.passage;
           }),
         ),
       this.quote &&
+        !this.passage &&
         h(
           "div",
           { class: "replying" },
@@ -1031,9 +1114,18 @@ class SiteComments extends Base {
           )
         : this.pending > 0 &&
           h("p", { class: "hint" }, `${this.pending} waiting for approval`),
-      this.messages(),
-      this.confirmation(),
-      this.composer(),
+      ...(this.passage
+        ? [
+            this.button(
+              "Add a comment",
+              async () => {
+                this.passages!.close();
+                this.focusComposer();
+              },
+              "secondary",
+            ),
+          ]
+        : [this.messages(), this.confirmation(), this.composer()]),
       this.onBluesky(),
     ];
   }

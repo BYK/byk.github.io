@@ -109,10 +109,12 @@ later.
 ## Passages
 
 `<site-comments passages="selector">` lets readers select text in that element and comment on it.
-The site does this for blog posts. The passage is looked up by its text, ignoring spaces, so
+The site does this for blog posts. Reading and writing both happen on a card next to the passage: beside
+the text if there is room, under the passage if not, and at the bottom of the screen on a phone. The same
+comments are also in the list under the post. The passage is looked up by its text, ignoring spaces, so
 small edits elsewhere in the post do no harm. If the passage itself is rewritten, the comment stays
 in the list with its quote but is no longer highlighted. Set `--comments-highlight` on the page's
-root element to change the colour.
+root element to change the colour, and `--comments-highlight-active` for the passage whose card is open.
 
 ## Moderate
 
