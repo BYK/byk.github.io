@@ -7,6 +7,8 @@ import { BrowserOAuthClient, OAuthResolverError, type OAuthSession } from "@atpr
 const RETURN_KEY = "site-comments:return";
 /** Set while signed in, so other visitors never download this file. */
 export const SIGNED_IN_KEY = "site-comments:did";
+/** What to call them. Looked up when they sign in, and only for show. */
+const HANDLE_KEY = "site-comments:handle";
 
 let client: Promise<BrowserOAuthClient> | undefined;
 
@@ -30,6 +32,7 @@ export class Account {
   constructor(
     private session: OAuthSession,
     private scope: string,
+    readonly handle: string | null,
   ) {}
 
   get did(): string {
@@ -68,14 +71,29 @@ export class Account {
 
   async signOut() {
     localStorage.removeItem(SIGNED_IN_KEY);
+    localStorage.removeItem(HANDLE_KEY);
     await this.session.signOut();
   }
 }
 
-async function toAccount(session: OAuthSession) {
-  const { scope } = await session.getTokenInfo(false);
+async function findHandle(session: OAuthSession): Promise<string | null> {
+  try {
+    const query = new URLSearchParams({ repo: session.did });
+    const res = await session.fetchHandler(`/xrpc/com.atproto.repo.describeRepo?${query}`);
+    const { handle, handleIsCorrect } = await res.json();
+    return res.ok && handleIsCorrect && typeof handle === "string" ? handle : null;
+  } catch (error) {
+    console.warn("site-comments: no handle", error);
+    return null;
+  }
+}
+
+async function toAccount(session: OAuthSession, known: string | null = null) {
+  const [{ scope }, handle] = await Promise.all([session.getTokenInfo(false), known ?? findHandle(session)]);
   localStorage.setItem(SIGNED_IN_KEY, session.did);
-  return new Account(session, scope);
+  if (handle) localStorage.setItem(HANDLE_KEY, handle);
+  else localStorage.removeItem(HANDLE_KEY);
+  return new Account(session, scope, handle);
 }
 
 /**
@@ -129,7 +147,8 @@ export async function restore(api: string, metadata: string): Promise<Account | 
   const oauth = await getClient(api, metadata);
   try {
     const result = await oauth.initRestore();
-    if (result) return await toAccount(result.session);
+    const same = result?.session.did === localStorage.getItem(SIGNED_IN_KEY);
+    if (result) return await toAccount(result.session, same ? localStorage.getItem(HANDLE_KEY) : null);
   } catch (error) {
     console.info("site-comments: session ended", error);
   }
