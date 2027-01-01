@@ -71,9 +71,13 @@ the comment still needs confirming.
 
 Somebody can be signed in with an account and use an email address too. If the account has that same
 address, the site treats them as one person, and comments come from the account. If not, the sign-up
-form asks. Signing in asks for `account:email` for this, which people can turn off. The link is only kept in
-the browser. It is never sent here, and it proves nothing, because anybody can run an account server
-that claims any address.
+form asks. Signing in asks for `account:email` for this, which people can turn off.
+
+Anybody can run an account server that claims any address, so that alone proves nothing. The Worker
+only keeps a link (`src/links.ts`) once the address is confirmed and the browser has shown that the
+account is theirs too. For that it writes a record with the hash of a secret to the account, tells the
+Worker the secret, and deletes the record. From then on, signing in with the account also signs them in with
+the address, in any browser. Links are private, and unlinking deletes them.
 
 Signing up for emails goes through this Worker too (`signUp` in `src/people.ts`), so confirming once is
 enough for both. Somebody who already confirmed is added to Loops at once. Anybody else gets a link
@@ -119,7 +123,7 @@ accounts: this controls what the site shows, not what exists.
 
 Comments from people without an account are different. Before approval only the owner can read them.
 The owner's browser shows who it is with a short-lived record in the owner's account (`src/owner.ts`).
-They also exist nowhere else, so the `comments` and `people` tables can't be rebuilt.
+They also exist nowhere else, so the `comments`, `people` and `links` tables can't be rebuilt.
 Everything else in the database can.
 
 ## Deploy

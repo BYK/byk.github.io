@@ -348,7 +348,18 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
       "[data-subscribe-link]",
     );
     const email = localStorage.getItem(KEY);
-    if (link && email) mail.setLinked(email, link.dataset.subscribeLink === "yes");
+    if (link && email) {
+      if (link.dataset.subscribeLink === "yes") mail.setLinked(email, true);
+      else {
+        const form = link
+          .closest("[data-subscribe]")!
+          .querySelector<HTMLFormElement>("form")!;
+        mail.unlink(form.dataset.comments!, email).catch((error) => {
+          console.error("subscribe", error);
+          link.textContent = "Couldn't unlink. Try again";
+        });
+      }
+    }
     const change = (event.target as Element).closest("[data-subscribe-change]");
     const root = change?.closest<HTMLElement>("[data-subscribe]");
     if (!root) return;

@@ -269,7 +269,7 @@ beforeEach(async () => {
     dns: { "byk.im": OWNER, "alice.example": ALICE },
   };
   const db = await mf.getD1Database("DB");
-  for (const t of ["comments", "decisions", "rejected", "synced", "documents", "oauth", "posts", "shared", "people", "tokens"]) await db.exec(`DELETE FROM ${t}`);
+  for (const t of ["comments", "decisions", "rejected", "synced", "documents", "oauth", "posts", "shared", "people", "tokens", "links"]) await db.exec(`DELETE FROM ${t}`);
 });
 
 let n = 0;
@@ -1054,16 +1054,76 @@ test("pictures from Gravatar are for confirmed addresses only", async () => {
   assert.deepEqual([await get(person), await get(stranger)], [200, 404]);
 });
 
+/** What a browser does to show that an account is theirs. */
+async function prove(author, { origin = "https://comments.byk.im", ...extra } = {}) {
+  const secret = "s".repeat(39) + n++;
+  const target = `sha256:${createHash("sha256").update(`${origin} ${secret}`).digest("base64url")}`;
+  const uri = comment(author, { thread: undefined, action: "session", target, createdAt: new Date().toISOString(), ...extra });
+  return { uri, secret };
+}
+const confirmed = async (email) => (await send("/email/confirm", await proof(email))).body.session;
+const linkFor = async (token) => {
+  const res = await mf.dispatchFetch("https://comments.byk.im/link", { headers: { authorization: `Bearer ${token}` } });
+  return { status: res.status, ...(await res.json()) };
+};
+
+test("an account and an address are linked once both are proved, and either finds the other", async () => {
+  delegate("mail.example");
+  const ann = await confirmed("ann@mail.example");
+  assert.deepEqual((await send("/link/find", await prove(ALICE))).body, { session: null, subscribed: false });
+  assert.equal((await send("/link", await prove(ALICE), ann.token)).status, 200);
+  assert.deepEqual((await linkFor(ann.token)).link, { did: ALICE, handle: "alice.example" });
+  await signUp("ann@mail.example", ann.token);
+  const found = (await send("/link/find", await prove(ALICE))).body;
+  assert.deepEqual([found.session.email, found.session.person, found.subscribed], ["ann@mail.example", ann.person, true]);
+  assert.equal((await linkFor(found.session.token)).link.did, ALICE);
+
+  // Nobody else can tell.
+  await guest({}, ann.token);
+  await call("/comments", comment(ALICE));
+  await call("/decisions", decide("trust", ann.person));
+  await call("/decisions", decide("trust", ALICE));
+  const { comments } = await show();
+  assert.equal(comments.length, 2);
+  assert.doesNotMatch(JSON.stringify(comments.find((c) => c.did === ann.person)), /alice/);
+  assert.doesNotMatch(JSON.stringify(comments), /mail\.example/);
+
+  // The last choice counts, and unlinking leaves nothing.
+  const bob = await confirmed("bob@mail.example");
+  await send("/link", await prove(ALICE), bob.token);
+  assert.equal((await linkFor(ann.token)).link, null);
+  assert.equal((await send("/link/delete", {}, bob.token)).status, 200);
+  assert.equal((await send("/link/find", await prove(ALICE))).body.session, null);
+});
+
+test("a link needs proof of both", async () => {
+  delegate("mail.example");
+  const ann = await confirmed("ann@mail.example");
+  assert.equal((await send("/link", await prove(ALICE))).status, 401);
+  assert.equal((await linkFor("wrong")).status, 401);
+  assert.equal((await send("/link/delete", {})).status, 401);
+  const good = await prove(ALICE);
+  for (const bad of [
+    {}, { ...good, secret: "x".repeat(40) }, { uri: good.uri }, { uri: comment(ALICE), secret: good.secret },
+    await prove(ALICE, { origin: "https://other.example" }),
+    await prove(ALICE, { createdAt: "2026-12-29T18:00:00Z" }),
+    { ...good, uri: good.uri.replace(COLLECTION, DECISIONS) },
+  ]) assert.notEqual((await send("/link", bad, ann.token)).status, 200);
+  assert.equal((await linkFor(ann.token)).link, null);
+});
+
 test("what never got approved is forgotten", async () => {
   await guest();
   const kept = (await guest({ text: "Good" })).body.uri;
   await call("/decisions", decide("show", kept));
   await guest({ email: "bob@mail.example" });
+  delegate("mail.example");
+  await send("/link", await prove(ALICE), (await confirmed("cat@mail.example")).token);
   const db = await mf.getD1Database("DB");
   await db.exec("UPDATE comments SET checked_at = 1");
   await db.exec("UPDATE people SET created_at = 1, emailed_at = 1");
   await db.exec("UPDATE tokens SET expires_at = 1");
   await cron();
-  await until(async () => (await db.prepare("SELECT COUNT(*) AS n FROM people").first("n")) === 1);
+  await until(async () => (await db.prepare("SELECT COUNT(*) AS n FROM people").first("n")) === 2);
   assert.deepEqual((await db.prepare("SELECT uri FROM comments").all()).results, [{ uri: kept }]);
 });

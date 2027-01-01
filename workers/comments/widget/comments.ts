@@ -283,15 +283,15 @@ abstract class Base extends HTMLElement {
     return h("button", { type: "button", class: kind, disabled: this.busy, onclick: () => void this.run(action) }, label);
   }
 
+  protected async signIn(account: string, scope: string) {
+    localStorage.removeItem(AS_GUEST_KEY);
+    const auth = await import("./auth");
+    await auth.signIn(API, this.metadata, account, scope);
+  }
+
   /** Bluesky asks people who they are, so only those with an account elsewhere need to type it. */
-  protected signInForm(scope: () => string, before?: () => void) {
-    const signIn = (account: string) =>
-      this.run(async () => {
-        before?.();
-        localStorage.removeItem(AS_GUEST_KEY);
-        const auth = await import("./auth");
-        await auth.signIn(API, this.metadata, account, scope());
-      });
+  protected signInForm(go: (account: string) => Promise<void>) {
+    const signIn = (account: string) => this.run(() => go(account));
     const input = h("input", {
       name: "handle",
       value: this.handle,
@@ -394,6 +394,14 @@ abstract class Base extends HTMLElement {
   }
 }
 
+/** The account that the server has for the signed-in address. Kept for as long as the script runs. */
+interface Known {
+  token: string;
+  link: Pick<mail.Profile, "did" | "handle"> | null;
+}
+let known: Known | null = null;
+let syncing = Promise.resolve();
+
 class SiteComments extends Base {
   private comments: Comment[] = [];
   private waiting: Comment[] = [];
@@ -463,6 +471,7 @@ class SiteComments extends Base {
       this.guest = mail.getGuest();
       if (email !== this.email) Object.assign(this, { email, askEmail: !email });
       if (this.settings && !this.busy) this.render();
+      this.sync();
     });
     super.connectedCallback();
   }
@@ -525,6 +534,7 @@ class SiteComments extends Base {
     const send = this.sendUntil > Date.now();
     this.sendUntil = 0;
     if (send && this.account && this.open) await this.run(() => this.post());
+    this.sync();
   }
 
   private async refresh() {
@@ -562,6 +572,67 @@ class SiteComments extends Base {
   /** The email address that we would use, if we know one. */
   private get address() {
     return this.guest?.email ?? this.email;
+  }
+
+  /** Their text is kept, and posted afterwards if they had pressed a button for that. */
+  private signInToComment(account: string, sendUntil = 0) {
+    this.saveDraft({ ...this.unsent, sendUntil });
+    return this.signIn(account, `atproto repo:${this.settings!.collection}?action=create&action=delete`);
+  }
+
+  /**
+   * Show the server that this account is theirs, with a record that only somebody who can comment as
+   * them could write. It has the hash of a secret, and is deleted right away. See src/links.ts.
+   */
+  private async prove<T>(path: string, account: Account, token?: string): Promise<T> {
+    const secret = random();
+    const uri = await account.create(this.settings!.collection, {
+      action: "session",
+      target: `sha256:${await sha256(`${API} ${secret}`)}`,
+      textContent: `Signing in to ${new URL(API).host}. This is deleted right away.`,
+    });
+    try {
+      return await api<T>(path, { uri, secret }, token);
+    } finally {
+      await account.delete(uri).catch(console.error);
+    }
+  }
+
+  /** Bring what this browser knows about their account and email address in line with the server. */
+  private async syncLink() {
+    const { account, guest, settings } = this;
+    if (!settings || this.restoring) return;
+    const same = () => this.account === account && this.guest?.token === guest?.token;
+    if (guest) {
+      if (known?.token !== guest.token) {
+        known = { token: guest.token, ...(await api<{ link: Known["link"] }>("/link", undefined, guest.token)) };
+        if (!same()) return;
+        if (account && known.link?.did === account.did) mail.setLinked(guest.email, true, true);
+        // They unlinked them in another browser.
+        else if (mail.isSaved(guest.email)) mail.setLinked(guest.email, false);
+        this.render();
+      }
+      if (!account || !mail.isLinked(guest.email) || mail.isSaved(guest.email)) return;
+      await this.prove("/link", account, guest.token);
+      // They may have changed their mind in the meantime.
+      if (!mail.isLinked(guest.email)) return void (await api("/link/delete", {}, guest.token));
+      known.link = account.profile;
+      if (same()) mail.setLinked(guest.email, true, true);
+    } else if (account && sessionStorage.getItem(mail.FIND_KEY) === account.did) {
+      sessionStorage.removeItem(mail.FIND_KEY);
+      const { session, subscribed } = await this.prove<{ session: mail.Guest | null; subscribed: boolean }>("/link/find", account);
+      if (!session || !same()) return;
+      known = { token: session.token, link: account.profile };
+      mail.setLinked(session.email, true, true);
+      mail.setGuest(session);
+      mail.setEmail(session.email);
+      if (subscribed) this.dispatchEvent(new CustomEvent("subscribed", { bubbles: true, detail: session.email }));
+    }
+  }
+
+  /** One at a time, and never in the way: commenting works without it. */
+  private sync() {
+    syncing = syncing.then(() => this.syncLink()).catch((error) => console.warn("site-comments: link", error));
   }
 
   private commentAs(guest: boolean) {
@@ -804,6 +875,7 @@ class SiteComments extends Base {
       return h("label", {}, h("span", {}, label), input);
     };
     const { guest, askEmail } = this;
+    const linkedAccount = known?.token === guest?.token ? known?.link : null;
     const address = guest?.email ?? (askEmail ? null : this.email);
     const website = h("input", { name: "website", tabIndex: -1, autocomplete: "off" });
     const form = h(
@@ -856,14 +928,19 @@ class SiteComments extends Base {
             }),
         ),
       this.account && h("p", { class: "hint" }, this.button(`Use ${this.accountName} instead`, this.commentAs(false))),
+      guest &&
+        !this.account &&
+        linkedAccount &&
+        h(
+          "p",
+          { class: "hint" },
+          this.button(`Use ${mail.accountName(linkedAccount)} instead`, () => this.signInToComment(linkedAccount.did)),
+        ),
       form,
       !guest && !this.account && h("p", { class: "or" }, "or"),
       !guest &&
         !this.account &&
-        this.signInForm(
-          () => `atproto repo:${this.settings!.collection}?action=create&action=delete`,
-          () => this.saveDraft({ ...this.unsent, sendUntil: Date.now() + SIGN_IN_TIME }),
-        ),
+        this.signInForm((account) => this.signInToComment(account, Date.now() + SIGN_IN_TIME)),
     );
   }
 
@@ -1138,8 +1215,11 @@ class SiteCommentsQueue extends Base {
         h("h2", {}, "Moderate comments"),
         h("p", { class: "hint" }, "This page is for the site owner."),
         this.messages(),
-        this.signInForm(() =>
-          ["atproto", ...[collection, overrideCollection, decisionCollection].map((c) => `repo:${c}${write}`)].join(" "),
+        this.signInForm((account) =>
+          this.signIn(
+            account,
+            ["atproto", ...[collection, overrideCollection, decisionCollection].map((c) => `repo:${c}${write}`)].join(" "),
+          ),
         ),
       ];
     }

@@ -3,7 +3,7 @@
  * so comments.ts only loads it for people who sign in.
  */
 import { BrowserOAuthClient, OAuthResolverError, type OAuthSession } from "@atproto/oauth-client-browser";
-import { getProfile, setProfile, type Profile } from "./email";
+import { FIND_KEY, getProfile, setProfile, type Profile } from "./email";
 
 const RETURN_KEY = "site-comments:return";
 /** Lets us see the address of the account. People can turn it off when they sign in. */
@@ -136,6 +136,7 @@ export async function finishSignIn(api: string, metadata: string): Promise<Accou
   try {
     const { session } = await oauth.initCallback(params);
     const account = await toAccount(session);
+    sessionStorage.setItem(FIND_KEY, session.did);
     if (elsewhere) location.replace(elsewhere);
     return account;
   } catch (error) {

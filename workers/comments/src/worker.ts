@@ -24,6 +24,7 @@ import { POST, findPosts, type Post } from "./bluesky";
 import { Refused, STATUS, guestComment, guestPerson, ownPage, type Env } from "./common";
 import { clientMetadata, finishConnecting, isConnected, keepAlive, startConnecting } from "./connect";
 import { newNonce } from "./evp";
+import { deleteLink, findLink, linkOf, saveLink } from "./links";
 import { findNotes, isNote, noteText, notedPage, readQuote, type Quote } from "./margin";
 import { isOwner, unlock } from "./owner";
 import { recheckPages, recordPages, threadPage } from "./pages";
@@ -405,7 +406,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       .first<string>("subject");
     return subject ? Response.redirect(`${subject}#comments`, 302) : json({ error: "Not found" }, 404);
   }
-  if (url.pathname.startsWith("/email/") || url.pathname === "/owner") {
+  if (/^\/(email\/|link(\/|$)|owner$)/.test(url.pathname)) {
     if (!(await allowed())) throw new Refused("Too many requests, try again shortly.", 429);
   }
   switch (route) {
@@ -520,6 +521,18 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return json({ ok: true });
     case "POST /email/signout":
       await signOut(env, request);
+      return json({ ok: true });
+
+    // One person with an account and an email address. See links.ts.
+    case "GET /link":
+      return json({ link: await linkOf(env, request) });
+    case "POST /link":
+      await saveLink(env, request, await readJson(request));
+      return json({ ok: true });
+    case "POST /link/find":
+      return json(await findLink(env, await readJson(request)));
+    case "POST /link/delete":
+      await deleteLink(env, request);
       return json({ ok: true });
     case "POST /owner":
       await unlock(env, await readJson(request));

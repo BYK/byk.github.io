@@ -31,6 +31,8 @@ export interface Profile {
 export const SIGNED_IN_KEY = "site-comments:did";
 const PROFILE_KEY = "site-comments:profile";
 const LINK_KEY = "site-comments:link";
+/** Set by a fresh sign-in, until we have looked for an address that belongs to the account. */
+export const FIND_KEY = "site-comments:find";
 const EMAIL_KEY = "site-comments:email";
 const GUEST_KEY = "site-comments:guest";
 const RECEIPTS_KEY = "site-comments:receipts";
@@ -68,25 +70,44 @@ export const setProfile = (profile: Profile | null) => {
 };
 export const accountName = ({ handle }: Pick<Profile, "handle">) => (handle ? `@${handle}` : "your account");
 
+interface Links {
+  did: string;
+  /** What we know about each address. `saved` is whether the server has the link too. */
+  emails: Record<string, { linked: boolean; saved: boolean }>;
+}
+function readLinks(): Links | null {
+  const did = getProfile()?.did;
+  const links = read<Links>(localStorage, LINK_KEY);
+  return did ? (links?.did === did ? links : { did, emails: {} }) : null;
+}
+const clean = (email: string) => email.trim().toLowerCase();
+
 /**
  * Whether the signed-in account and this address are one person. They are if the account has the
- * same address, or if they said so. Null if we should ask. This only decides what to show in this
- * browser: it is never sent anywhere, and gives no access to anything, because anybody can run a
- * server that claims any address.
+ * same address, or if they said so. Null if we should ask. By itself this only decides what to show
+ * in this browser. The server wants proof before it remembers a link. See src/links.ts.
  */
 export function isLinked(email: string | null): boolean | null {
-  const profile = getProfile();
-  if (!profile || !email) return null;
-  const address = email.trim().toLowerCase();
-  const said = read<{ did: string; email: string; linked: boolean }>(localStorage, LINK_KEY);
-  if (said?.did === profile.did && said.email === address) return said.linked;
-  return profile.email === address || null;
+  const links = readLinks();
+  if (!links || !email) return null;
+  return links.emails[clean(email)]?.linked ?? (getProfile()!.email === clean(email) || null);
 }
-export function setLinked(email: string, linked: boolean) {
-  const profile = getProfile();
-  if (!profile) return;
-  write(localStorage, LINK_KEY, { did: profile.did, email: email.trim().toLowerCase(), linked });
+export const isSaved = (email: string) => readLinks()?.emails[clean(email)]?.saved ?? false;
+export function setLinked(email: string, linked: boolean, saved = false) {
+  const links = readLinks();
+  if (!links) return;
+  links.emails[clean(email)] = { linked, saved };
+  write(localStorage, LINK_KEY, links);
   tell(LINK_KEY);
+}
+export async function unlink(api: string, email: string) {
+  const guest = getGuest();
+  if (isSaved(email) && guest?.email === clean(email)) {
+    const res = await fetch(`${api}/link/delete`, { method: "POST", headers: { authorization: `Bearer ${guest.token}` } });
+    // If they aren't signed in any more, this browser can at least forget it.
+    if (!res.ok && res.status !== 401) throw new Error(`HTTP ${res.status}`);
+  }
+  setLinked(email, false);
 }
 /** Call back when the address, the guest, the account or the link between them changes, in any tab. Returns a way to stop. */
 export function onPersonChange(changed: () => void): () => void {
