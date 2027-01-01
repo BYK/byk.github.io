@@ -3,7 +3,8 @@
  * Email sign-up, posted straight to Loops (https://loops.so/docs/forms/custom-form).
  * `card` is the pitch at the end of a post, the default is the footer row.
  * After a sign-up a line with the address and a way to change it replaces the
- * form in the card, and the whole footer row.
+ * form in the card, and the whole footer row. If they are signed in to comment,
+ * it says who as, and asks once if that and the address are the same person.
  * Renders nothing until `loopsFormId` is set in config.mjs.
  */
 import config from "../../config.mjs";
@@ -91,10 +92,35 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
           type="button"
           hidden
           data-subscribe-change
-          class="cursor-pointer underline font-bold hover:text-pacamara-dark dark:hover:text-pacamara-accent transition-all duration-300"
+          class="me-3 cursor-pointer underline font-bold hover:text-pacamara-dark dark:hover:text-pacamara-accent transition-all duration-300"
         >
           Change address
         </button>
+        <button
+          type="button"
+          hidden
+          data-subscribe-link="no"
+          class="cursor-pointer underline font-bold hover:text-pacamara-dark dark:hover:text-pacamara-accent transition-all duration-300"
+        >
+          Unlink
+        </button>
+        <p hidden data-subscribe-ask class="mt-3">
+          <span class="me-1"></span>
+          <button
+            type="button"
+            data-subscribe-link="yes"
+            class="me-3 cursor-pointer underline font-bold hover:text-pacamara-dark dark:hover:text-pacamara-accent transition-all duration-300"
+          >
+            Yes, link them
+          </button>
+          <button
+            type="button"
+            data-subscribe-link="no"
+            class="cursor-pointer underline font-bold hover:text-pacamara-dark dark:hover:text-pacamara-accent transition-all duration-300"
+          >
+            No, keep them separate
+          </button>
+        </p>
       </div>
     </div>
   )
@@ -114,10 +140,47 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
     root.querySelector<HTMLElement>("[data-subscribe-change]")!.hidden =
       !signedUp;
     root.querySelector("[role=status]")!.textContent = message;
+    showPerson();
   }
 
   const roots = () =>
     document.querySelectorAll<HTMLElement>("[data-subscribe]");
+
+  const checkInbox = (email: string) =>
+    `Almost there. Check ${email} for a link to confirm.`;
+  function done(email: string) {
+    const profile = mail.getProfile();
+    return profile && mail.isLinked(email)
+      ? `Signed up as ${mail.accountName(profile)}, with ${email}.`
+      : `Signed up as ${email}.`;
+  }
+
+  // Say who is signed in to comment, next to the address that gets the emails.
+  function showPerson() {
+    const profile = mail.getProfile();
+    const email = localStorage.getItem(KEY);
+    const linked = mail.isLinked(email);
+    roots().forEach((root, index) => {
+      const isSignedUp = !root.querySelector<HTMLElement>(
+        "[data-subscribe-change]",
+      )!.hidden;
+      const status = root.querySelector("[role=status]")!;
+      if (isSignedUp && email && status.textContent !== checkInbox(email))
+        status.textContent = done(email);
+      const name = profile && mail.accountName(profile);
+      if (!isSignedUp && (!status.textContent || status.hasAttribute("data-who"))) {
+        status.textContent = name ? `You're signed in as ${name}.` : "";
+        status.toggleAttribute("data-who", Boolean(name));
+      } else status.removeAttribute("data-who");
+      root.querySelector<HTMLElement>(
+        "[data-subscribe-change] ~ button",
+      )!.hidden = !(isSignedUp && linked);
+      // Once per page is enough.
+      const ask = root.querySelector<HTMLElement>("[data-subscribe-ask]")!;
+      ask.hidden = !(isSignedUp && profile && linked === null && index === 0);
+      ask.querySelector("span")!.textContent = `You're also signed in as ${name}. Is that you too?`;
+    });
+  }
 
   /** The owner of the address doesn't want it used here. */
   class Refused extends Error {}
@@ -196,7 +259,7 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
   function signedUp(root: HTMLElement, email: string, message: string) {
     localStorage.setItem(KEY, email);
     mail.setEmail(email);
-    roots().forEach((other) => show(other, true, `Signed up as ${email}.`));
+    roots().forEach((other) => show(other, true, done(email)));
     show(root, true, message);
     root
       .querySelector<HTMLElement>("[data-subscribe-change]")!
@@ -205,14 +268,21 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
 
   // Fill in the address that they use for comments, unless they typed one.
   function fillIn() {
-    const email = mail.getGuest()?.email ?? mail.getEmail() ?? "";
+    const email =
+      mail.getGuest()?.email ||
+      mail.getEmail() ||
+      mail.getProfile()?.email ||
+      "";
     roots().forEach((root) => {
       const input = root.querySelector<HTMLInputElement>("[type=email]")!;
       if (input.value === input.defaultValue)
         input.value = input.defaultValue = email;
     });
   }
-  mail.onAddressChange(fillIn);
+  mail.onPersonChange(() => {
+    fillIn();
+    showPerson();
+  });
 
   // Delegated, because view transitions replace the page but not this script.
   document.addEventListener("submit", async (event) => {
@@ -231,10 +301,12 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
     show(root, false, "");
     try {
       const answer = await signUp(form, data);
-      const checkInbox = `Almost there. Check ${email} for a link to confirm.`;
       if (answer) {
-        const done = `Signed up as ${email}.`;
-        signedUp(root, email, answer.subscribed ? done : checkInbox);
+        signedUp(
+          root,
+          email,
+          answer.subscribed ? done(email) : checkInbox(email),
+        );
         button.disabled = false;
         return;
       }
@@ -247,7 +319,7 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
         body: new URLSearchParams(data as any),
       });
       if (response.ok) {
-        signedUp(root, email, checkInbox);
+        signedUp(root, email, checkInbox(email));
       } else if (response.status === 429) {
         show(root, false, "Too many tries. Please wait a minute and retry.");
       } else {
@@ -268,10 +340,15 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
   document.addEventListener("subscribed", (event) => {
     const email = (event as CustomEvent<string>).detail;
     localStorage.setItem(KEY, email);
-    roots().forEach((root) => show(root, true, `Signed up as ${email}.`));
+    roots().forEach((root) => show(root, true, done(email)));
   });
 
   document.addEventListener("click", (event) => {
+    const link = (event.target as Element).closest<HTMLElement>(
+      "[data-subscribe-link]",
+    );
+    const email = localStorage.getItem(KEY);
+    if (link && email) mail.setLinked(email, link.dataset.subscribeLink === "yes");
     const change = (event.target as Element).closest("[data-subscribe-change]");
     const root = change?.closest<HTMLElement>("[data-subscribe]");
     if (!root) return;
@@ -284,9 +361,10 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
   document.addEventListener("astro:page-load", () => {
     const email = localStorage.getItem(KEY);
     if (email) {
-      roots().forEach((root) => show(root, true, `Signed up as ${email}.`));
+      roots().forEach((root) => show(root, true, done(email)));
       if (mail.getEmail() === null) mail.setEmail(email);
     }
     fillIn();
+    showPerson();
   });
 </script>

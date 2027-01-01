@@ -69,6 +69,12 @@ The browser remembers the address, and the site's email sign-up form shares it (
 `setEmail` in `widget/email.ts`), so nobody types it twice. A remembered address proves nothing, so
 the comment still needs confirming.
 
+Somebody can be signed in with an account and use an email address too. If the account has that same
+address, the site treats them as one person, and comments come from the account. If not, the sign-up
+form asks. Signing in asks for `account:email` for this, which people can turn off. The link is only kept in
+the browser. It is never sent here, and it proves nothing, because anybody can run an account server
+that claims any address.
+
 Signing up for emails goes through this Worker too (`signUp` in `src/people.ts`), so confirming once is
 enough for both. Somebody who already confirmed is added to Loops at once. Anybody else gets a link
 that covers the sign-up and their comments, and the page it opens asks before signing them up.

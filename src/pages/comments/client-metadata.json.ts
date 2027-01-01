@@ -14,6 +14,8 @@ export function GET() {
     redirect_uris: [new URL("/comments/", config.url).href],
     scope: [
       "atproto",
+      // To recognise people who also signed up for emails. They can turn it off when they sign in.
+      "account:email",
       ...COLLECTIONS.map((c) => `repo:${c}?action=create&action=delete`),
     ].join(" "),
     grant_types: ["authorization_code", "refresh_token"],

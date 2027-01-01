@@ -76,7 +76,7 @@ interface Confirmed {
 }
 
 const API = new URL(import.meta.url).origin;
-const SIGNED_IN_KEY = "site-comments:did";
+const { SIGNED_IN_KEY } = mail;
 const OWNER_KEY = "site-comments:owner";
 /** Set if they signed in with an account, but chose to comment with their email address. */
 const AS_GUEST_KEY = "site-comments:as-guest";
@@ -458,13 +458,10 @@ class SiteComments extends Base {
   }
 
   connectedCallback() {
-    this.stopListening ??= mail.onAddressChange(() => {
+    this.stopListening ??= mail.onPersonChange(() => {
       const email = mail.getEmail() ?? "";
-      const { guest } = this;
       this.guest = mail.getGuest();
-      if (email === this.email && guest?.token === this.guest?.token) return;
-      this.email = email;
-      this.askEmail = !email;
+      if (email !== this.email) Object.assign(this, { email, askEmail: !email });
       if (this.settings && !this.busy) this.render();
     });
     super.connectedCallback();
@@ -554,9 +551,13 @@ class SiteComments extends Base {
     }
   }
 
-  /** The account that they comment with, unless it's their email address. */
+  /** The account that they comment with, unless they chose their email address. */
   private get author() {
-    return this.asGuest && this.address ? null : this.account;
+    return this.asGuest && this.otherAddress ? null : this.account;
+  }
+  /** The email address, if it isn't just another name for the account. */
+  private get otherAddress() {
+    return mail.isLinked(this.address) ? null : this.address;
   }
   /** The email address that we would use, if we know one. */
   private get address() {
@@ -771,11 +772,11 @@ class SiteComments extends Base {
   }
 
   private get accountName() {
-    return this.account?.handle ? `@${this.account.handle}` : "your account";
+    return this.account ? mail.accountName(this.account.profile) : "";
   }
 
   private accountForm() {
-    const { address } = this;
+    const { otherAddress } = this;
     return h(
       "div",
       { class: "who" },
@@ -783,7 +784,7 @@ class SiteComments extends Base {
         "p",
         { class: "hint" },
         `Commenting as ${this.accountName}. `,
-        address && this.button(`Use ${address} instead`, this.commentAs(true)),
+        otherAddress && this.button(`Use ${otherAddress} instead`, this.commentAs(true)),
       ),
       h(
         "div",
@@ -1064,9 +1065,10 @@ class SiteCommentsQueue extends Base {
           "p",
           {},
           emails,
-          localStorage.getItem(SIGNED_IN_KEY)
-            ? `You're also signed in with another account, so your comments still come from that. You can switch to ${session.email} below any post.`
-            : `You can now comment as ${session.email} in this browser.`,
+          !localStorage.getItem(SIGNED_IN_KEY)
+            ? `You can now comment as ${session.email} in this browser.`
+            : `Your comments still come from ${mail.accountName(mail.getProfile() ?? { handle: null })}.` +
+                (mail.isLinked(session.email) ? "" : ` You can switch to ${session.email} below any post.`),
         ), goBack];
     }
     const boxes = others.map((c) => h("input", { type: "checkbox", checked: true, value: c.uri }));

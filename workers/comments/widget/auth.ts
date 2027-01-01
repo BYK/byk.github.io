@@ -3,12 +3,11 @@
  * so comments.ts only loads it for people who sign in.
  */
 import { BrowserOAuthClient, OAuthResolverError, type OAuthSession } from "@atproto/oauth-client-browser";
+import { getProfile, setProfile, type Profile } from "./email";
 
 const RETURN_KEY = "site-comments:return";
-/** Set while signed in, so other visitors never download this file. */
-export const SIGNED_IN_KEY = "site-comments:did";
-/** What to call them. Looked up when they sign in, and only for show. */
-const HANDLE_KEY = "site-comments:handle";
+/** Lets us see the address of the account. People can turn it off when they sign in. */
+const EMAIL_SCOPE = "account:email";
 
 let client: Promise<BrowserOAuthClient> | undefined;
 
@@ -32,7 +31,7 @@ export class Account {
   constructor(
     private session: OAuthSession,
     private scope: string,
-    readonly handle: string | null,
+    readonly profile: Profile,
   ) {}
 
   get did(): string {
@@ -70,30 +69,33 @@ export class Account {
   }
 
   async signOut() {
-    localStorage.removeItem(SIGNED_IN_KEY);
-    localStorage.removeItem(HANDLE_KEY);
+    setProfile(null);
     await this.session.signOut();
   }
 }
 
-async function findHandle(session: OAuthSession): Promise<string | null> {
+/** What to call them, and their address if they let us see it. Only for show. */
+async function findProfile(session: OAuthSession): Promise<Profile> {
+  const { did } = session;
   try {
-    const query = new URLSearchParams({ repo: session.did });
-    const res = await session.fetchHandler(`/xrpc/com.atproto.repo.describeRepo?${query}`);
-    const { handle, handleIsCorrect } = await res.json();
-    return res.ok && handleIsCorrect && typeof handle === "string" ? handle : null;
+    const res = await session.fetchHandler("/xrpc/com.atproto.server.getSession");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const { handle, email, emailConfirmed } = await res.json();
+    return {
+      did,
+      handle: typeof handle === "string" && handle !== "handle.invalid" ? handle : null,
+      email: typeof email === "string" && emailConfirmed === true ? email.toLowerCase() : null,
+    };
   } catch (error) {
-    console.warn("site-comments: no handle", error);
-    return null;
+    console.warn("site-comments: no profile", error);
+    return { did, handle: null, email: null };
   }
 }
 
-async function toAccount(session: OAuthSession, known: string | null = null) {
-  const [{ scope }, handle] = await Promise.all([session.getTokenInfo(false), known ?? findHandle(session)]);
-  localStorage.setItem(SIGNED_IN_KEY, session.did);
-  if (handle) localStorage.setItem(HANDLE_KEY, handle);
-  else localStorage.removeItem(HANDLE_KEY);
-  return new Account(session, scope, handle);
+async function toAccount(session: OAuthSession, known: Profile | null = null) {
+  const [{ scope }, profile] = await Promise.all([session.getTokenInfo(false), known ?? findProfile(session)]);
+  if (!known) setProfile(profile);
+  return new Account(session, scope, profile);
 }
 
 /**
@@ -107,7 +109,10 @@ export async function signIn(api: string, metadata: string, account: string, sco
     location.pathname + location.search + (location.hash || "#comments"),
   );
   try {
-    await (await getClient(api, metadata)).signInRedirect(account, { scope });
+    const client = await getClient(api, metadata);
+    // Their server refuses anything that the site's metadata doesn't mention.
+    const canAsk = client.clientMetadata.scope?.split(" ").includes(EMAIL_SCOPE);
+    await client.signInRedirect(account, { scope: canAsk ? `${scope} ${EMAIL_SCOPE}` : scope });
   } catch (error) {
     console.error("site-comments", error);
     throw new Error(
@@ -147,11 +152,11 @@ export async function restore(api: string, metadata: string): Promise<Account | 
   const oauth = await getClient(api, metadata);
   try {
     const result = await oauth.initRestore();
-    const same = result?.session.did === localStorage.getItem(SIGNED_IN_KEY);
-    if (result) return await toAccount(result.session, same ? localStorage.getItem(HANDLE_KEY) : null);
+    const known = getProfile();
+    if (result) return await toAccount(result.session, known?.did === result.session.did && known.handle ? known : null);
   } catch (error) {
     console.info("site-comments: session ended", error);
   }
-  localStorage.removeItem(SIGNED_IN_KEY);
+  setProfile(null);
   return null;
 }

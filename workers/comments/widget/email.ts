@@ -20,6 +20,17 @@ export interface Confirm {
   emailed: boolean;
 }
 
+/** The account that is signed in. `email` is only there if its server says it's confirmed, and told us. */
+export interface Profile {
+  did: string;
+  handle: string | null;
+  email: string | null;
+}
+
+/** Set while signed in, so other visitors never download auth.ts. */
+export const SIGNED_IN_KEY = "site-comments:did";
+const PROFILE_KEY = "site-comments:profile";
+const LINK_KEY = "site-comments:link";
 const EMAIL_KEY = "site-comments:email";
 const GUEST_KEY = "site-comments:guest";
 const RECEIPTS_KEY = "site-comments:receipts";
@@ -46,10 +57,41 @@ export const setEmail = (email: string) => {
 };
 /** Browsers only tell other tabs about a change, so tell the rest of this page too. */
 const tell = (key: string) => window.dispatchEvent(new StorageEvent("storage", { key }));
-/** Call back when the address or the guest changes, in any tab. Returns a way to stop. */
-export function onAddressChange(changed: () => void): () => void {
+
+/** Null while signed in too, if that was before we kept this. It is filled in when comments load. */
+export const getProfile = () => (localStorage.getItem(SIGNED_IN_KEY) ? read<Profile>(localStorage, PROFILE_KEY) : null);
+export const setProfile = (profile: Profile | null) => {
+  write(localStorage, PROFILE_KEY, profile);
+  if (profile) localStorage.setItem(SIGNED_IN_KEY, profile.did);
+  else [SIGNED_IN_KEY, LINK_KEY].forEach((key) => localStorage.removeItem(key));
+  tell(PROFILE_KEY);
+};
+export const accountName = ({ handle }: Pick<Profile, "handle">) => (handle ? `@${handle}` : "your account");
+
+/**
+ * Whether the signed-in account and this address are one person. They are if the account has the
+ * same address, or if they said so. Null if we should ask. This only decides what to show in this
+ * browser: it is never sent anywhere, and gives no access to anything, because anybody can run a
+ * server that claims any address.
+ */
+export function isLinked(email: string | null): boolean | null {
+  const profile = getProfile();
+  if (!profile || !email) return null;
+  const address = email.trim().toLowerCase();
+  const said = read<{ did: string; email: string; linked: boolean }>(localStorage, LINK_KEY);
+  if (said?.did === profile.did && said.email === address) return said.linked;
+  return profile.email === address || null;
+}
+export function setLinked(email: string, linked: boolean) {
+  const profile = getProfile();
+  if (!profile) return;
+  write(localStorage, LINK_KEY, { did: profile.did, email: email.trim().toLowerCase(), linked });
+  tell(LINK_KEY);
+}
+/** Call back when the address, the guest, the account or the link between them changes, in any tab. Returns a way to stop. */
+export function onPersonChange(changed: () => void): () => void {
   const listen = ({ key }: StorageEvent) => {
-    if (key === EMAIL_KEY || key === GUEST_KEY) changed();
+    if (key && [EMAIL_KEY, GUEST_KEY, PROFILE_KEY, LINK_KEY].includes(key)) changed();
   };
   window.addEventListener("storage", listen);
   return () => window.removeEventListener("storage", listen);
