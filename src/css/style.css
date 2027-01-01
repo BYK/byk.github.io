@@ -182,3 +182,9 @@ body::-webkit-scrollbar-thumb {
   outline: 0px solid var(--color-pacamara-accent);
   border-radius: 10px;
 }
+
+/* On a phone our links are pink, which is hard to read on the yellow of a commented passage. */
+html:not(.dark) [data-passages] a::highlight(site-comments),
+html:not(.dark) [data-passages] a::highlight(site-comments-active) {
+  color: var(--color-pacamara-primary);
+}
