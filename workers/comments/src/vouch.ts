@@ -15,18 +15,23 @@ const CURVES = [
   { alg: "ES256K", prefix: [0xe7, 0x01], curve: secp256k1 },
   { alg: "ES256", prefix: [0x80, 0x24], curve: p256 },
 ];
-const LETTERS = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+/** Base58 leaves out 0, O, I and l, which look too much like others. A z in front says that it is base58. */
+const BASE58 = /^z[1-9A-HJ-NP-Za-km-z]+$/;
 /** They are asked for when needed, and last a minute. */
 const MAX_LIFE = 5 * 60;
 
-/** Keys are written in base58, which starts with a z. */
+/** What a base58 character stands for. Each step goes past one that was left out. */
+function digitOf(code: number): number {
+  if (code <= 57) return code - 49; // 1 to 9
+  if (code <= 90) return code - 56 - Number(code > 73) - Number(code > 79); // A to Z, without I and O
+  return code - 64 - Number(code > 108); // a to z, without l
+}
+
 function readKey(text: string): Uint8Array {
+  if (!BASE58.test(text)) throw new Error("not base58");
   let value = 0n;
-  for (const letter of text.slice(1)) {
-    const digit = LETTERS.indexOf(letter);
-    if (digit < 0) throw new Error("not base58");
-    value = value * 58n + BigInt(digit);
-  }
+  // parseInt only goes up to base 36.
+  for (let i = 1; i < text.length; i++) value = value * 58n + BigInt(digitOf(text.charCodeAt(i)));
   const hex = value.toString(16);
   return Uint8Array.from((hex.length % 2 ? `0${hex}` : hex).match(/../g)!, (byte) => parseInt(byte, 16));
 }
