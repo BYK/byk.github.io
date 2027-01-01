@@ -3,25 +3,14 @@
  * theirs, we remember it, so that either one is enough to recognise them in another browser. An account
  * server can claim any address, so what it says about one is never enough.
  */
-import { isDid, parseAtUri, resolveIdentity } from "./atproto";
-import { Refused, type Env } from "./common";
-import { hasSecret } from "./owner";
+import type { Env } from "./common";
 import { isSubscribed, mustBeSignedIn, personById, startSession } from "./people";
-
-/** Somebody who can post comments as this account. The secret is tied to this Worker, so no other site can reuse it. */
-async function proveAccount(env: Env, body: any) {
-  const at = parseAtUri(body.uri);
-  if (!at || !isDid(at.did) || at.collection !== env.COLLECTION || !(await hasSecret(at, body.secret, `${env.ORIGIN} `))) {
-    throw new Refused("We couldn't check that this account is yours. Please try again.", 403);
-  }
-  const { did, handle } = await resolveIdentity(at.did);
-  return { did, handle };
-}
+import { checkVouch } from "./vouch";
 
 /** Each account has one address, and the other way round. The last one they chose counts. */
 export async function saveLink(env: Env, request: Request, body: any) {
   const person = await mustBeSignedIn(env, request);
-  const { did, handle } = await proveAccount(env, body);
+  const { did, handle } = await checkVouch(env, body.token);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM links WHERE did = ? OR person = ?").bind(did, person.id),
     env.DB.prepare("INSERT INTO links (did, person, handle, created_at) VALUES (?, ?, ?, ?)").bind(
@@ -32,7 +21,7 @@ export async function saveLink(env: Env, request: Request, body: any) {
 
 /** Sign in with the email address that belongs to an account, if there is one. */
 export async function findLink(env: Env, body: any) {
-  const { did } = await proveAccount(env, body);
+  const { did } = await checkVouch(env, body.token);
   const person = await personById(
     env,
     await env.DB.prepare("SELECT person FROM links WHERE did = ?").bind(did).first<string>("person"),

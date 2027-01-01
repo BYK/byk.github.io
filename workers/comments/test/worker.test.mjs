@@ -5,6 +5,8 @@ import { createHash, generateKeyPairSync, sign as signWith } from "node:crypto";
 import { after, before, beforeEach, test } from "node:test";
 import { build } from "esbuild";
 import { Miniflare, Response } from "miniflare";
+import { p256 } from "@noble/curves/nist.js";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
 
 const did = (c) => `did:plc:${c.repeat(24)}`;
 const OWNER = did("b");
@@ -37,6 +39,16 @@ function newKeys(alg = "Ed25519") {
   };
 }
 
+const CURVES = { ES256K: { curve: secp256k1, prefix: [0xe7, 0x01] }, ES256: { curve: p256, prefix: [0x80, 0x24] } };
+const keyOf = (author, alg) => createHash("sha256").update(alg + author).digest();
+function multikey(author, alg) {
+  const { curve, prefix } = CURVES[alg];
+  let value = BigInt(`0x${Buffer.from([...prefix, ...curve.getPublicKey(keyOf(author, alg))]).toString("hex")}`);
+  let text = "";
+  for (; value; value /= 58n) text = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"[value % 58n] + text;
+  return `z${text}`;
+}
+
 async function network(request) {
   const url = new URL(request.url);
   net.calls.push(url.href);
@@ -48,6 +60,9 @@ async function network(request) {
     return Response.json({
       id,
       alsoKnownAs: [`at://${account.handle}`],
+      verificationMethod: [
+        { id: `${id}#atproto`, type: "Multikey", controller: id, publicKeyMultibase: multikey(id, account.alg ?? "ES256K") },
+      ],
       service: [
         { id: "#atproto_pds", type: "AtprotoPersonalDataServer", serviceEndpoint: account.pds ?? "https://pds.example" },
       ],
@@ -1054,12 +1069,12 @@ test("pictures from Gravatar are for confirmed addresses only", async () => {
   assert.deepEqual([await get(person), await get(stranger)], [200, 404]);
 });
 
-/** What a browser does to show that an account is theirs. */
-async function prove(author, { origin = "https://comments.byk.im", ...extra } = {}) {
-  const secret = "s".repeat(39) + n++;
-  const target = `sha256:${createHash("sha256").update(`${origin} ${secret}`).digest("base64url")}`;
-  const uri = comment(author, { thread: undefined, action: "session", target, createdAt: new Date().toISOString(), ...extra });
-  return { uri, secret };
+const SERVICE = "did:web:comments.byk.im#comments";
+/** The token that an account's server signs to say who somebody is. */
+function vouch(author, claims = {}, { alg = "ES256K", key = keyOf(author, alg), typ = "JWT" } = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const body = `${b64({ typ, alg })}.${b64({ iss: author, aud: SERVICE, lxm: "im.byk.linkAccount", iat: now, exp: now + 60, jti: "x", ...claims })}`;
+  return { token: `${body}.${Buffer.from(CURVES[alg].curve.sign(Buffer.from(body), key)).toString("base64url")}` };
 }
 const confirmed = async (email) => (await send("/email/confirm", await proof(email))).body.session;
 const linkFor = async (token) => {
@@ -1070,11 +1085,11 @@ const linkFor = async (token) => {
 test("an account and an address are linked once both are proved, and either finds the other", async () => {
   delegate("mail.example");
   const ann = await confirmed("ann@mail.example");
-  assert.deepEqual((await send("/link/find", await prove(ALICE))).body, { session: null, subscribed: false });
-  assert.equal((await send("/link", await prove(ALICE), ann.token)).status, 200);
+  assert.deepEqual((await send("/link/find", vouch(ALICE))).body, { session: null, subscribed: false });
+  assert.equal((await send("/link", vouch(ALICE), ann.token)).status, 200);
   assert.deepEqual((await linkFor(ann.token)).link, { did: ALICE, handle: "alice.example" });
   await signUp("ann@mail.example", ann.token);
-  const found = (await send("/link/find", await prove(ALICE))).body;
+  const found = (await send("/link/find", vouch(ALICE))).body;
   assert.deepEqual([found.session.email, found.session.person, found.subscribed], ["ann@mail.example", ann.person, true]);
   assert.equal((await linkFor(found.session.token)).link.did, ALICE);
 
@@ -1090,26 +1105,38 @@ test("an account and an address are linked once both are proved, and either find
 
   // The last choice counts, and unlinking leaves nothing.
   const bob = await confirmed("bob@mail.example");
-  await send("/link", await prove(ALICE), bob.token);
+  await send("/link", vouch(ALICE), bob.token);
   assert.equal((await linkFor(ann.token)).link, null);
   assert.equal((await send("/link/delete", {}, bob.token)).status, 200);
-  assert.equal((await send("/link/find", await prove(ALICE))).body.session, null);
+  assert.equal((await send("/link/find", vouch(ALICE))).body.session, null);
 });
 
 test("a link needs proof of both", async () => {
   delegate("mail.example");
   const ann = await confirmed("ann@mail.example");
-  assert.equal((await send("/link", await prove(ALICE))).status, 401);
+  assert.equal((await send("/link", vouch(ALICE))).status, 401);
   assert.equal((await linkFor("wrong")).status, 401);
   assert.equal((await send("/link/delete", {})).status, 401);
-  const good = await prove(ALICE);
+  const good = vouch(ALICE);
+  const [header, , signature] = good.token.split(".");
+  const changed = b64({ ...JSON.parse(Buffer.from(vouch(MALLORY).token.split(".")[1], "base64url")), iss: ALICE, jti: "y" });
+  const now = Math.floor(Date.now() / 1000);
   for (const bad of [
-    {}, { ...good, secret: "x".repeat(40) }, { uri: good.uri }, { uri: comment(ALICE), secret: good.secret },
-    await prove(ALICE, { origin: "https://other.example" }),
-    await prove(ALICE, { createdAt: "2026-12-29T18:00:00Z" }),
-    { ...good, uri: good.uri.replace(COLLECTION, DECISIONS) },
-  ]) assert.notEqual((await send("/link", bad, ann.token)).status, 200);
+    {}, { token: "nonsense" }, { token: `${good.token.slice(0, -8)}AAAAAAAA` }, { token: [header, changed, signature].join(".") },
+    vouch(ALICE, {}, { key: keyOf(MALLORY, "ES256K") }),
+    vouch(ALICE, {}, { alg: "ES256" }),
+    vouch(ALICE, { aud: "did:web:other.example#comments" }), vouch(ALICE, { aud: "did:web:comments.byk.im" }),
+    vouch(ALICE, { lxm: "com.atproto.repo.createRecord" }), vouch(ALICE, { lxm: undefined }),
+    vouch(ALICE, { exp: now - 1 }), vouch(ALICE, { exp: now + 3600 }), vouch(ALICE, { exp: undefined }),
+    vouch(ALICE, {}, { typ: "at+jwt" }),
+  ]) assert.equal((await send("/link", bad, ann.token)).status, 403);
   assert.equal((await linkFor(ann.token)).link, null);
+
+  // The other kind of key that accounts can have.
+  net.accounts[ALICE].alg = "ES256";
+  assert.equal((await send("/link", vouch(ALICE, {}, { alg: "ES256" }), ann.token)).status, 200);
+  const { id, service } = await (await browse("/.well-known/did.json")).json();
+  assert.equal(id + service[0].id, SERVICE);
 });
 
 test("what never got approved is forgotten", async () => {
@@ -1118,7 +1145,7 @@ test("what never got approved is forgotten", async () => {
   await call("/decisions", decide("show", kept));
   await guest({ email: "bob@mail.example" });
   delegate("mail.example");
-  await send("/link", await prove(ALICE), (await confirmed("cat@mail.example")).token);
+  await send("/link", vouch(ALICE), (await confirmed("cat@mail.example")).token);
   const db = await mf.getD1Database("DB");
   await db.exec("UPDATE comments SET checked_at = 1");
   await db.exec("UPDATE people SET created_at = 1, emailed_at = 1");

@@ -3,11 +3,10 @@
  * so comments.ts only loads it for people who sign in.
  */
 import { BrowserOAuthClient, OAuthResolverError, type OAuthSession } from "@atproto/oauth-client-browser";
+import { LINK_METHOD, serviceOf } from "../src/service";
 import { FIND_KEY, getProfile, setProfile, type Profile } from "./email";
 
 const RETURN_KEY = "site-comments:return";
-/** Lets us see the address of the account. People can turn it off when they sign in. */
-const EMAIL_SCOPE = "account:email";
 
 let client: Promise<BrowserOAuthClient> | undefined;
 
@@ -68,6 +67,20 @@ export class Account {
     await this.call("deleteRecord", { collection, rkey });
   }
 
+  /** People who signed in before we asked for this need to do it again. */
+  get canVouch() {
+    return this.scope.split(" ").some((s) => s.split("?")[0] === `rpc:${LINK_METHOD}`);
+  }
+
+  /** A token from their server that tells ours who they are. It works nowhere else, and for a minute. */
+  async vouch(api: string): Promise<string> {
+    const query = new URLSearchParams({ aud: serviceOf(api), lxm: LINK_METHOD });
+    const res = await this.session.fetchHandler(`/xrpc/com.atproto.server.getServiceAuth?${query}`);
+    const { token, message } = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(message ?? `Your account server said ${res.status}.`);
+    return token;
+  }
+
   async signOut() {
     setProfile(null);
     await this.session.signOut();
@@ -110,9 +123,9 @@ export async function signIn(api: string, metadata: string, account: string, sco
   );
   try {
     const client = await getClient(api, metadata);
-    // Their server refuses anything that the site's metadata doesn't mention.
-    const canAsk = client.clientMetadata.scope?.split(" ").includes(EMAIL_SCOPE);
-    await client.signInRedirect(account, { scope: canAsk ? `${scope} ${EMAIL_SCOPE}` : scope });
+    // The rest is for linking the account to an email address, and the same for everyone.
+    const others = client.clientMetadata.scope?.split(" ").filter((s) => /^(account|rpc):/.test(s)) ?? [];
+    await client.signInRedirect(account, { scope: [scope, ...others].join(" ") });
   } catch (error) {
     console.error("site-comments", error);
     throw new Error(

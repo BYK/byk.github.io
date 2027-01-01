@@ -43,6 +43,7 @@ import {
   signUp,
 } from "./people";
 import { finishCheck, startCheck } from "./providers";
+import { didDocument } from "./service";
 
 interface Comment {
   uri: string;
@@ -524,6 +525,8 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return json({ ok: true });
 
     // One person with an account and an email address. See links.ts.
+    case "GET /.well-known/did.json":
+      return json(didDocument(env.ORIGIN));
     case "GET /link":
       return json({ link: await linkOf(env, request) });
     case "POST /link":

@@ -75,8 +75,10 @@ form asks. Signing in asks for `account:email` for this, which people can turn o
 
 Anybody can run an account server that claims any address, so that alone proves nothing. The Worker
 only keeps a link (`src/links.ts`) once the address is confirmed and the browser has shown that the
-account is theirs too. For that it writes a record with the hash of a secret to the account, tells the
-Worker the secret, and deletes the record. From then on, signing in with the account also signs them in with
+account is theirs too. For that it asks the account's server for a token that names this Worker
+(`src/vouch.ts`), which is atproto's usual way to tell a service who somebody is. Nothing is written to the
+account. It needs a permission (`src/service.ts`) that covers this Worker and this one method, and
+Bluesky describes it as "Authenticate". From then on, signing in with the account also signs them in with
 the address, in any browser. Links are private, and unlinking deletes them.
 
 Signing up for emails goes through this Worker too (`signUp` in `src/people.ts`), so confirming once is

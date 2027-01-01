@@ -24,7 +24,7 @@ export const base64url = (data: ArrayBuffer | Uint8Array) =>
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
-const fromBase64url = (text: string) =>
+export const fromBase64url = (text: string) =>
   Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
 export const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));

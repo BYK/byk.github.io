@@ -1,4 +1,5 @@
 import config from "../../config.mjs";
+import { linkScope } from "../../../workers/comments/src/service";
 
 // Tells people's atproto servers which site is asking them to sign in, and what
 // it may write to their account. Its own address is the site's client ID.
@@ -16,6 +17,8 @@ export function GET() {
       "atproto",
       // To recognise people who also signed up for emails. They can turn it off when they sign in.
       "account:email",
+      // To show our server that the account is theirs, so that it can remember the two belong together.
+      linkScope(config.comments),
       ...COLLECTIONS.map((c) => `repo:${c}?action=create&action=delete`),
     ].join(" "),
     grant_types: ["authorization_code", "refresh_token"],

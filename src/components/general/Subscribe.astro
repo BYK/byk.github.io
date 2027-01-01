@@ -349,8 +349,11 @@ const source = card ? Astro.url.pathname.replace(/\/$/, "") : "footer";
     );
     const email = localStorage.getItem(KEY);
     if (link && email) {
-      if (link.dataset.subscribeLink === "yes") mail.setLinked(email, true);
-      else {
+      if (link.dataset.subscribeLink === "yes") {
+        mail.setLinked(email, true);
+        // If they signed in before we could save links, the comments ask them to do it again.
+        document.dispatchEvent(new CustomEvent("linkaccount"));
+      } else {
         const form = link
           .closest("[data-subscribe]")!
           .querySelector<HTMLFormElement>("form")!;

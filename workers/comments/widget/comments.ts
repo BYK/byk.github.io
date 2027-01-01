@@ -466,13 +466,24 @@ class SiteComments extends Base {
   }
 
   connectedCallback() {
-    this.stopListening ??= mail.onPersonChange(() => {
+    if (this.stopListening) return super.connectedCallback();
+    const askAgain = () => {
+      const { account, guest } = this;
+      if (!account || account.canVouch || !guest || !mail.isLinked(guest.email)) return;
+      void this.run(() => this.signInToComment(account.did));
+    };
+    document.addEventListener("linkaccount", askAgain);
+    const stop = mail.onPersonChange(() => {
       const email = mail.getEmail() ?? "";
       this.guest = mail.getGuest();
       if (email !== this.email) Object.assign(this, { email, askEmail: !email });
       if (this.settings && !this.busy) this.render();
       this.sync();
     });
+    this.stopListening = () => {
+      document.removeEventListener("linkaccount", askAgain);
+      stop();
+    };
     super.connectedCallback();
   }
 
@@ -580,24 +591,6 @@ class SiteComments extends Base {
     return this.signIn(account, `atproto repo:${this.settings!.collection}?action=create&action=delete`);
   }
 
-  /**
-   * Show the server that this account is theirs, with a record that only somebody who can comment as
-   * them could write. It has the hash of a secret, and is deleted right away. See src/links.ts.
-   */
-  private async prove<T>(path: string, account: Account, token?: string): Promise<T> {
-    const secret = random();
-    const uri = await account.create(this.settings!.collection, {
-      action: "session",
-      target: `sha256:${await sha256(`${API} ${secret}`)}`,
-      textContent: `Signing in to ${new URL(API).host}. This is deleted right away.`,
-    });
-    try {
-      return await api<T>(path, { uri, secret }, token);
-    } finally {
-      await account.delete(uri).catch(console.error);
-    }
-  }
-
   /** Bring what this browser knows about their account and email address in line with the server. */
   private async syncLink() {
     const { account, guest, settings } = this;
@@ -612,15 +605,17 @@ class SiteComments extends Base {
         else if (mail.isSaved(guest.email)) mail.setLinked(guest.email, false);
         this.render();
       }
-      if (!account || !mail.isLinked(guest.email) || mail.isSaved(guest.email)) return;
-      await this.prove("/link", account, guest.token);
+      if (!account?.canVouch || !mail.isLinked(guest.email) || mail.isSaved(guest.email)) return;
+      await api("/link", { token: await account.vouch(API) }, guest.token);
       // They may have changed their mind in the meantime.
       if (!mail.isLinked(guest.email)) return void (await api("/link/delete", {}, guest.token));
       known.link = account.profile;
       if (same()) mail.setLinked(guest.email, true, true);
-    } else if (account && sessionStorage.getItem(mail.FIND_KEY) === account.did) {
+    } else if (account?.canVouch && sessionStorage.getItem(mail.FIND_KEY) === account.did) {
       sessionStorage.removeItem(mail.FIND_KEY);
-      const { session, subscribed } = await this.prove<{ session: mail.Guest | null; subscribed: boolean }>("/link/find", account);
+      const { session, subscribed } = await api<{ session: mail.Guest | null; subscribed: boolean }>("/link/find", {
+        token: await account.vouch(API),
+      });
       if (!session || !same()) return;
       known = { token: session.token, link: account.profile };
       mail.setLinked(session.email, true, true);
