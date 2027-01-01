@@ -124,7 +124,7 @@ password. They are public, like everything on atproto, and so are hidden comment
 accounts: this controls what the site shows, not what exists.
 
 Comments from people without an account are different. Before approval only the owner can read them.
-The owner's browser shows who it is with a short-lived record in the owner's account (`src/owner.ts`).
+The owner's account server vouches for them, the same way as for links (`src/owner.ts`).
 They also exist nowhere else, so the `comments`, `people` and `links` tables can't be rebuilt.
 Everything else in the database can.
 

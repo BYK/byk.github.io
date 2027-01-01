@@ -4,17 +4,17 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "A site owner's decision about a commenter, or about one comment that isn't an atproto record. Delete the record to undo it. Action \"session\" is not a decision: it briefly shows the comment server who the owner is.",
+      "description": "A site owner's decision about a commenter, or about one comment that isn't an atproto record. Delete the record to undo it.",
       "key": "tid",
       "record": {
         "type": "object",
         "required": ["action", "target", "createdAt"],
         "properties": {
-          "action": { "type": "string", "enum": ["trust", "block", "show", "hide", "session"] },
+          "action": { "type": "string", "enum": ["trust", "block", "show", "hide"] },
           "target": {
             "type": "string",
             "format": "uri",
-            "description": "The account's DID, or the web address of a person or comment on the comment server. For \"session\", sha256: and the hash of a secret."
+            "description": "The account's DID, or the web address of a person or comment on the comment server."
           },
           "createdAt": { "type": "string", "format": "datetime" }
         }

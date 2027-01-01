@@ -3,7 +3,7 @@
  * so comments.ts only loads it for people who sign in.
  */
 import { BrowserOAuthClient, OAuthResolverError, type OAuthSession } from "@atproto/oauth-client-browser";
-import { LINK_METHOD, serviceOf } from "../src/service";
+import { SIGN_IN_METHOD, serviceOf } from "../src/service";
 import { FIND_KEY, getProfile, setProfile, type Profile } from "./email";
 
 const RETURN_KEY = "site-comments:return";
@@ -69,12 +69,12 @@ export class Account {
 
   /** People who signed in before we asked for this need to do it again. */
   get canVouch() {
-    return this.scope.split(" ").some((s) => s.split("?")[0] === `rpc:${LINK_METHOD}`);
+    return this.scope.split(" ").some((s) => s.split("?")[0] === `rpc:${SIGN_IN_METHOD}`);
   }
 
   /** A token from their server that tells ours who they are. It works nowhere else, and for a minute. */
   async vouch(api: string): Promise<string> {
-    const query = new URLSearchParams({ aud: serviceOf(api), lxm: LINK_METHOD });
+    const query = new URLSearchParams({ aud: serviceOf(api), lxm: SIGN_IN_METHOD });
     const res = await this.session.fetchHandler(`/xrpc/com.atproto.server.getServiceAuth?${query}`);
     const { token, message } = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(message ?? `Your account server said ${res.status}.`);

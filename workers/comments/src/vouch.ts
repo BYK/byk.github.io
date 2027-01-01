@@ -8,7 +8,7 @@ import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { isDid, resolveIdentity, type Identity } from "./atproto";
 import { Refused, type Env } from "./common";
 import { decode, fromBase64url } from "./jwt";
-import { LINK_METHOD, serviceOf } from "./service";
+import { SIGN_IN_METHOD, serviceOf } from "./service";
 
 /** Browsers can't check the first kind, and that is what nearly every account has. */
 const CURVES = [
@@ -53,7 +53,7 @@ export async function checkVouch(env: Env, token: unknown): Promise<Identity> {
     const { header, claims } = decode(token);
     ({ alg } = header);
     did = claims.iss;
-    const isOurs = claims.aud === serviceOf(env.ORIGIN) && claims.lxm === LINK_METHOD;
+    const isOurs = claims.aud === serviceOf(env.ORIGIN) && claims.lxm === SIGN_IN_METHOD;
     if (!isOurs || !isDid(did) || !(claims.exp > now && claims.exp < now + MAX_LIFE)) throw refused;
     // Tokens for other purposes may be signed with the same key.
     if (["at+jwt", "refresh+jwt", "dpop+jwt"].includes(header.typ)) throw refused;

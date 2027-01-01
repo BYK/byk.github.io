@@ -788,14 +788,9 @@ const send = async (path, body = {}, token) => {
 const guest = (extra = {}, token) =>
   send("/email/comment", { page: PAGE, thread: POST_DOC, name: "Ann", email: "ann@mail.example", text: "Hi", ...extra }, token);
 /** What the owner's browser does to see comments that aren't public. */
-async function unlock(author = OWNER, hashOf = (s) => s) {
-  const secret = "s".repeat(39) + n++;
-  const uri = `at://${author}/${DECISIONS}/s${n++}`;
-  net.records[uri] = {
-    action: "session", createdAt: new Date().toISOString(),
-    target: `sha256:${createHash("sha256").update(hashOf(secret)).digest("base64url")}`,
-  };
-  return { ...(await send("/owner", { uri, secret })), secret };
+async function unlock(author = OWNER, options = {}) {
+  const res = await send("/owner", vouch(author, {}, options));
+  return { status: res.status, secret: res.body.key };
 }
 const queue = async (token) => {
   const res = await mf.dispatchFetch("https://comments.byk.im/queue", { headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -820,7 +815,7 @@ test("a guest comment waits, privately, and its address is never shown", async (
   assert.equal((await show()).pending, 1);
   assert.deepEqual((await queue()).pending, []);
   assert.equal((await unlock(MALLORY)).status, 403);
-  assert.equal((await unlock(OWNER, () => "another secret")).status, 403);
+  assert.equal((await unlock(OWNER, { key: keyOf(MALLORY, "ES256K") })).status, 403);
   const { secret } = await unlock();
   const seen = await queue(secret);
   assert.deepEqual([seen.everything, seen.pending[0].name, seen.pending[0].text], [true, "Ann", "Hi"]);
@@ -1073,7 +1068,7 @@ const SERVICE = "did:web:comments.byk.im#comments";
 /** The token that an account's server signs to say who somebody is. */
 function vouch(author, claims = {}, { alg = "ES256K", key = keyOf(author, alg), typ = "JWT" } = {}) {
   const now = Math.floor(Date.now() / 1000);
-  const body = `${b64({ typ, alg })}.${b64({ iss: author, aud: SERVICE, lxm: "im.byk.linkAccount", iat: now, exp: now + 60, jti: "x", ...claims })}`;
+  const body = `${b64({ typ, alg })}.${b64({ iss: author, aud: SERVICE, lxm: "im.byk.signIn", iat: now, exp: now + 60, jti: "x", ...claims })}`;
   return { token: `${body}.${Buffer.from(CURVES[alg].curve.sign(Buffer.from(body), key)).toString("base64url")}` };
 }
 const confirmed = async (email) => (await send("/email/confirm", await proof(email))).body.session;

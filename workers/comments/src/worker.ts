@@ -538,8 +538,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       await deleteLink(env, request);
       return json({ ok: true });
     case "POST /owner":
-      await unlock(env, await readJson(request));
-      return json({ ok: true });
+      return json(await unlock(env, await readJson(request)));
 
     // Comments from atproto accounts are public anyway. The others are for the owner only.
     case "GET /queue": {

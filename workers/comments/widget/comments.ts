@@ -7,7 +7,6 @@
  * <site-comments-queue> finishes sign-in, confirms email addresses, and is where the owner moderates.
  */
 import type { Account } from "./auth";
-import { random, sha256 } from "../src/jwt";
 import * as mail from "./email";
 import { Passages, type Quote } from "./passages";
 import css from "./style";
@@ -240,18 +239,10 @@ abstract class Base extends HTMLElement {
 
   /** Show the server that this is the owner. See src/owner.ts. */
   private async unlock(): Promise<string> {
-    const secret = random();
-    const uri = await this.account!.create(this.settings!.decisionCollection, {
-      action: "session",
-      target: `sha256:${await sha256(secret)}`,
-    });
-    try {
-      await api("/owner", { uri, secret });
-    } finally {
-      await this.account!.delete(uri);
-    }
-    localStorage.setItem(OWNER_KEY, secret);
-    return secret;
+    if (!this.account!.canVouch) throw new Error(`Please sign in again at ${location.host}/comments/.`);
+    const { key } = await api<{ key: string }>("/owner", { token: await this.account!.vouch(API) });
+    localStorage.setItem(OWNER_KEY, key);
+    return key;
   }
 
   /** What is waiting, including what isn't public if the owner is asking. */
@@ -283,7 +274,11 @@ abstract class Base extends HTMLElement {
     return h("button", { type: "button", class: kind, disabled: this.busy, onclick: () => void this.run(action) }, label);
   }
 
-  protected async signIn(account: string, scope: string) {
+  /** The owner also needs permission to moderate. */
+  protected async signIn(account: string, moderate = false) {
+    const { collection, overrideCollection, decisionCollection } = this.settings!;
+    const collections = [collection, ...(moderate ? [overrideCollection, decisionCollection] : [])];
+    const scope = ["atproto", ...collections.map((c) => `repo:${c}?action=create&action=delete`)].join(" ");
     localStorage.removeItem(AS_GUEST_KEY);
     const auth = await import("./auth");
     await auth.signIn(API, this.metadata, account, scope);
@@ -588,7 +583,8 @@ class SiteComments extends Base {
   /** Their text is kept, and posted afterwards if they had pressed a button for that. */
   private signInToComment(account: string, sendUntil = 0) {
     this.saveDraft({ ...this.unsent, sendUntil });
-    return this.signIn(account, `atproto repo:${this.settings!.collection}?action=create&action=delete`);
+    // Signing in again must not take away what the owner could do.
+    return this.signIn(account, this.canModerate);
   }
 
   /** Bring what this browser knows about their account and email address in line with the server. */
@@ -1203,19 +1199,13 @@ class SiteCommentsQueue extends Base {
     const email = this.emailView();
     if (email) return email;
     if (!this.settings) return [this.messages()];
-    if (!this.canModerate) {
-      const { collection, overrideCollection, decisionCollection } = this.settings;
-      const write = "?action=create&action=delete";
+    // The owner has to sign in again if they last did before we asked for what this needs.
+    if (!this.canModerate || !this.account!.canVouch) {
       return [
         h("h2", {}, "Moderate comments"),
         h("p", { class: "hint" }, "This page is for the site owner."),
         this.messages(),
-        this.signInForm((account) =>
-          this.signIn(
-            account,
-            ["atproto", ...[collection, overrideCollection, decisionCollection].map((c) => `repo:${c}${write}`)].join(" "),
-          ),
-        ),
+        this.signInForm((account) => this.signIn(account, true)),
       ];
     }
     const labels = { trust: "Approved", block: "Blocked", hide: "Hidden", show: "Approved comment by" };
