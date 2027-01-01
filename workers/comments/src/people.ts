@@ -43,20 +43,20 @@ async function personFor(env: Env, email: string, confirmed: 0 | 1): Promise<Per
     .first<Person>())!;
 }
 
-const personById = (env: Env, id: string | null) =>
+export const personById = (env: Env, id: string | null) =>
   id === null ? null : env.DB.prepare("SELECT * FROM people WHERE id = ?").bind(id).first<Person>();
 
 /** Who is asking, if they confirmed their address in this browser before. */
 async function signedIn(env: Env, request: Request): Promise<Person | null> {
   return personById(env, await look(env, "session", bearer(request)));
 }
-async function mustBeSignedIn(env: Env, request: Request) {
+export async function mustBeSignedIn(env: Env, request: Request) {
   const person = await signedIn(env, request);
   if (!person) throw new Refused("Please confirm your email address again.", 401);
   return person;
 }
 
-const startSession = async (env: Env, { id, email }: Person) => ({
+export const startSession = async (env: Env, { id, email }: Person) => ({
   token: await issue(env, "session", id),
   person: id,
   email,
@@ -188,13 +188,18 @@ export async function postAsGuest(env: Env, request: Request, body: any): Promis
 /** Where we keep that an unconfirmed address was used to sign up for emails about new posts. */
 const wish = (person: Person) => `sign-up:${person.id}`;
 
+export async function isSubscribed(env: Env, email: string): Promise<boolean> {
+  if (!env.LOOPS_API_KEY) return false;
+  const [contact] = await loops(env, `contacts/find?${new URLSearchParams({ email })}`);
+  return contact?.subscribed === true && !["pending", "rejected"].includes(contact.optInStatus);
+}
+
 /** Add a confirmed address to the list. False if Loops wants to confirm it as well. */
 async function subscribe(env: Env, email: string, source: string): Promise<boolean> {
   if (!env.LOOPS_API_KEY) return false;
   await loops(env, "contacts/update", { method: "PUT", body: JSON.stringify({ email, subscribed: true, source }) });
   // An earlier sign-up from Loops's own form may still be waiting for its link.
-  const [contact] = await loops(env, `contacts/find?${new URLSearchParams({ email })}`);
-  return contact?.subscribed === true && !["pending", "rejected"].includes(contact.optInStatus);
+  return isSubscribed(env, email);
 }
 
 /**
@@ -317,7 +322,8 @@ export async function forgetOld(env: Env) {
     .run();
   await env.DB.prepare(
     `DELETE FROM people WHERE muted = 0 AND created_at < ?1 AND emailed_at < ?1
-       AND id NOT IN (SELECT did FROM comments) AND id NOT IN (SELECT data FROM tokens)`,
+       AND id NOT IN (SELECT did FROM comments) AND id NOT IN (SELECT data FROM tokens)
+       AND id NOT IN (SELECT person FROM links)`,
   )
     .bind(now - DAY)
     .run();

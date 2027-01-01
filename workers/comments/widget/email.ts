@@ -20,6 +20,19 @@ export interface Confirm {
   emailed: boolean;
 }
 
+/** The account that is signed in. `email` is only there if its server says it's confirmed, and told us. */
+export interface Profile {
+  did: string;
+  handle: string | null;
+  email: string | null;
+}
+
+/** Set while signed in, so other visitors never download auth.ts. */
+export const SIGNED_IN_KEY = "site-comments:did";
+const PROFILE_KEY = "site-comments:profile";
+const LINK_KEY = "site-comments:link";
+/** Set by a fresh sign-in, until we have looked for an address that belongs to the account. */
+export const FIND_KEY = "site-comments:find";
 const EMAIL_KEY = "site-comments:email";
 const GUEST_KEY = "site-comments:guest";
 const RECEIPTS_KEY = "site-comments:receipts";
@@ -46,10 +59,60 @@ export const setEmail = (email: string) => {
 };
 /** Browsers only tell other tabs about a change, so tell the rest of this page too. */
 const tell = (key: string) => window.dispatchEvent(new StorageEvent("storage", { key }));
-/** Call back when the address or the guest changes, in any tab. Returns a way to stop. */
-export function onAddressChange(changed: () => void): () => void {
+
+/** Null while signed in too, if that was before we kept this. It is filled in when comments load. */
+export const getProfile = () => (localStorage.getItem(SIGNED_IN_KEY) ? read<Profile>(localStorage, PROFILE_KEY) : null);
+export const setProfile = (profile: Profile | null) => {
+  write(localStorage, PROFILE_KEY, profile);
+  if (profile) localStorage.setItem(SIGNED_IN_KEY, profile.did);
+  else [SIGNED_IN_KEY, LINK_KEY].forEach((key) => localStorage.removeItem(key));
+  tell(PROFILE_KEY);
+};
+export const accountName = ({ handle }: Pick<Profile, "handle">) => (handle ? `@${handle}` : "your account");
+
+interface Links {
+  did: string;
+  /** What we know about each address. `saved` is whether the server has the link too. */
+  emails: Record<string, { linked: boolean; saved: boolean }>;
+}
+function readLinks(): Links | null {
+  const did = getProfile()?.did;
+  const links = read<Links>(localStorage, LINK_KEY);
+  return did ? (links?.did === did ? links : { did, emails: {} }) : null;
+}
+const clean = (email: string) => email.trim().toLowerCase();
+
+/**
+ * Whether the signed-in account and this address are one person. They are if the account has the
+ * same address, or if they said so. Null if we should ask. By itself this only decides what to show
+ * in this browser. The server wants proof before it remembers a link. See src/links.ts.
+ */
+export function isLinked(email: string | null): boolean | null {
+  const links = readLinks();
+  if (!links || !email) return null;
+  return links.emails[clean(email)]?.linked ?? (getProfile()!.email === clean(email) || null);
+}
+export const isSaved = (email: string) => readLinks()?.emails[clean(email)]?.saved ?? false;
+export function setLinked(email: string, linked: boolean, saved = false) {
+  const links = readLinks();
+  if (!links) return;
+  links.emails[clean(email)] = { linked, saved };
+  write(localStorage, LINK_KEY, links);
+  tell(LINK_KEY);
+}
+export async function unlink(api: string, email: string) {
+  const guest = getGuest();
+  if (isSaved(email) && guest?.email === clean(email)) {
+    const res = await fetch(`${api}/link/delete`, { method: "POST", headers: { authorization: `Bearer ${guest.token}` } });
+    // If they aren't signed in any more, this browser can at least forget it.
+    if (!res.ok && res.status !== 401) throw new Error(`HTTP ${res.status}`);
+  }
+  setLinked(email, false);
+}
+/** Call back when the address, the guest, the account or the link between them changes, in any tab. Returns a way to stop. */
+export function onPersonChange(changed: () => void): () => void {
   const listen = ({ key }: StorageEvent) => {
-    if (key === EMAIL_KEY || key === GUEST_KEY) changed();
+    if (key && [EMAIL_KEY, GUEST_KEY, PROFILE_KEY, LINK_KEY].includes(key)) changed();
   };
   window.addEventListener("storage", listen);
   return () => window.removeEventListener("storage", listen);

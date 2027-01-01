@@ -16,6 +16,7 @@
   "devDependencies": {
     "@atproto/oauth-client-browser": "^0.6.2",
     "@cloudflare/workers-types": "^4.20260101.0",
+    "@noble/curves": "^2.5.2",
     "esbuild": "^0.28.2",
     "miniflare": "^4.0.0",
     "typescript": "^5.9.0",

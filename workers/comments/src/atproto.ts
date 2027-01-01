@@ -19,6 +19,8 @@ export interface Identity {
   did: string;
   pds: string;
   handle: string | null;
+  /** What the account signs with, if it has a key that is written the current way. */
+  key: string | null;
 }
 
 export const isDid = (value: unknown): value is string =>
@@ -125,7 +127,9 @@ export async function resolveIdentity(did: string): Promise<Identity> {
     ?.slice("at://".length)
     .toLowerCase();
   const verified = claimed ? (await resolveHandle(claimed)) === did : false;
-  return { did, pds: pds.origin, handle: verified ? claimed : null };
+  const method = (doc.verificationMethod ?? []).find((m: any) => ["#atproto", `${did}#atproto`].includes(m.id));
+  const key = method?.type === "Multikey" ? String(method.publicKeyMultibase) : null;
+  return { did, pds: pds.origin, handle: verified ? claimed : null, key };
 }
 
 const GONE = new Set([

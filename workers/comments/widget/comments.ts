@@ -7,7 +7,6 @@
  * <site-comments-queue> finishes sign-in, confirms email addresses, and is where the owner moderates.
  */
 import type { Account } from "./auth";
-import { random, sha256 } from "../src/jwt";
 import * as mail from "./email";
 import { Passages, type Quote } from "./passages";
 import css from "./style";
@@ -76,8 +75,10 @@ interface Confirmed {
 }
 
 const API = new URL(import.meta.url).origin;
-const SIGNED_IN_KEY = "site-comments:did";
+const { SIGNED_IN_KEY } = mail;
 const OWNER_KEY = "site-comments:owner";
+/** Set if they signed in with an account, but chose to comment with their email address. */
+const AS_GUEST_KEY = "site-comments:as-guest";
 const NAME_KEY = "site-comments:name";
 const MAX_TEXT = 3000;
 const BLUESKY = "https://bsky.social";
@@ -238,18 +239,10 @@ abstract class Base extends HTMLElement {
 
   /** Show the server that this is the owner. See src/owner.ts. */
   private async unlock(): Promise<string> {
-    const secret = random();
-    const uri = await this.account!.create(this.settings!.decisionCollection, {
-      action: "session",
-      target: `sha256:${await sha256(secret)}`,
-    });
-    try {
-      await api("/owner", { uri, secret });
-    } finally {
-      await this.account!.delete(uri);
-    }
-    localStorage.setItem(OWNER_KEY, secret);
-    return secret;
+    if (!this.account!.canVouch) throw new Error(`Please sign in again at ${location.host}/comments/.`);
+    const { key } = await api<{ key: string }>("/owner", { token: await this.account!.vouch(API) });
+    localStorage.setItem(OWNER_KEY, key);
+    return key;
   }
 
   /** What is waiting, including what isn't public if the owner is asking. */
@@ -281,14 +274,19 @@ abstract class Base extends HTMLElement {
     return h("button", { type: "button", class: kind, disabled: this.busy, onclick: () => void this.run(action) }, label);
   }
 
+  /** The owner also needs permission to moderate. */
+  protected async signIn(account: string, moderate = false) {
+    const { collection, overrideCollection, decisionCollection } = this.settings!;
+    const collections = [collection, ...(moderate ? [overrideCollection, decisionCollection] : [])];
+    const scope = ["atproto", ...collections.map((c) => `repo:${c}?action=create&action=delete`)].join(" ");
+    localStorage.removeItem(AS_GUEST_KEY);
+    const auth = await import("./auth");
+    await auth.signIn(API, this.metadata, account, scope);
+  }
+
   /** Bluesky asks people who they are, so only those with an account elsewhere need to type it. */
-  protected signInForm(scope: () => string, before?: () => void) {
-    const signIn = (account: string) =>
-      this.run(async () => {
-        before?.();
-        const auth = await import("./auth");
-        await auth.signIn(API, this.metadata, account, scope());
-      });
+  protected signInForm(go: (account: string) => Promise<void>) {
+    const signIn = (account: string) => this.run(() => go(account));
     const input = h("input", {
       name: "handle",
       value: this.handle,
@@ -391,6 +389,14 @@ abstract class Base extends HTMLElement {
   }
 }
 
+/** The account that the server has for the signed-in address. Kept for as long as the script runs. */
+interface Known {
+  token: string;
+  link: Pick<mail.Profile, "did" | "handle"> | null;
+}
+let known: Known | null = null;
+let syncing = Promise.resolve();
+
 class SiteComments extends Base {
   private comments: Comment[] = [];
   private waiting: Comment[] = [];
@@ -410,6 +416,9 @@ class SiteComments extends Base {
   private email = mail.getEmail() ?? "";
   /** Asking for the address, because we don't know it or because they want to use another. */
   private askEmail = !this.email;
+  private asGuest = localStorage.getItem(AS_GUEST_KEY) !== null;
+  /** Finding out whether they are still signed in. */
+  private restoring = false;
   private stopListening: (() => void) | null = null;
   /** Makes Chrome's proof of an email address good for one comment. */
   private proofNonce = "";
@@ -452,15 +461,24 @@ class SiteComments extends Base {
   }
 
   connectedCallback() {
-    this.stopListening ??= mail.onAddressChange(() => {
+    if (this.stopListening) return super.connectedCallback();
+    const askAgain = () => {
+      const { account, guest } = this;
+      if (!account || account.canVouch || !guest || !mail.isLinked(guest.email)) return;
+      void this.run(() => this.signInToComment(account.did));
+    };
+    document.addEventListener("linkaccount", askAgain);
+    const stop = mail.onPersonChange(() => {
       const email = mail.getEmail() ?? "";
-      const { guest } = this;
       this.guest = mail.getGuest();
-      if (email === this.email && guest?.token === this.guest?.token) return;
-      this.email = email;
-      this.askEmail = !email;
+      if (email !== this.email) Object.assign(this, { email, askEmail: !email });
       if (this.settings && !this.busy) this.render();
+      this.sync();
     });
+    this.stopListening = () => {
+      document.removeEventListener("linkaccount", askAgain);
+      stop();
+    };
     super.connectedCallback();
   }
 
@@ -511,14 +529,18 @@ class SiteComments extends Base {
     await this.refresh();
     if (location.hash === "#comments") requestAnimationFrame(() => this.scrollIntoView());
     if (restoring) {
+      this.restoring = true;
       this.render();
-      this.account = await restoring;
+      this.account = await restoring.finally(() => {
+        this.restoring = false;
+      });
       if (this.canModerate) await this.refresh();
     }
     // They pressed a button to post this and then had to sign in, so finish the job.
     const send = this.sendUntil > Date.now();
     this.sendUntil = 0;
     if (send && this.account && this.open) await this.run(() => this.post());
+    this.sync();
   }
 
   private async refresh() {
@@ -543,6 +565,91 @@ class SiteComments extends Base {
       const queue = await this.loadQueue();
       this.waiting = queue.pending.filter((c) => c.subject === this.subject);
     }
+  }
+
+  /** The account that they comment with, unless they chose their email address. */
+  private get author() {
+    return this.asGuest && this.otherAddress ? null : this.account;
+  }
+  /** The email address, if it isn't just another name for the account. */
+  private get otherAddress() {
+    return mail.isLinked(this.address) ? null : this.address;
+  }
+  /** The email address that we would use, if we know one. */
+  private get address() {
+    return this.guest?.email ?? this.email;
+  }
+
+  /** Their text is kept, and posted afterwards if they had pressed a button for that. */
+  private signInToComment(account: string, sendUntil = 0) {
+    this.saveDraft({ ...this.unsent, sendUntil });
+    // Signing in again must not take away what the owner could do.
+    return this.signIn(account, this.canModerate);
+  }
+
+  /** Bring what this browser knows about their account and email address in line with the server. */
+  private async syncLink() {
+    const { account, guest, settings } = this;
+    if (!settings || this.restoring) return;
+    const same = () => this.account === account && this.guest?.token === guest?.token;
+    if (guest) {
+      if (known?.token !== guest.token) {
+        known = { token: guest.token, ...(await api<{ link: Known["link"] }>("/link", undefined, guest.token)) };
+        if (!same()) return;
+        if (account && known.link?.did === account.did) mail.setLinked(guest.email, true, true);
+        // They unlinked them in another browser.
+        else if (mail.isSaved(guest.email)) mail.setLinked(guest.email, false);
+        this.render();
+      }
+      if (!account?.canVouch || !mail.isLinked(guest.email) || mail.isSaved(guest.email)) return;
+      await api("/link", { token: await account.vouch(API) }, guest.token);
+      // They may have changed their mind in the meantime.
+      if (!mail.isLinked(guest.email)) return void (await api("/link/delete", {}, guest.token));
+      known.link = account.profile;
+      if (same()) mail.setLinked(guest.email, true, true);
+    } else if (account?.canVouch && sessionStorage.getItem(mail.FIND_KEY) === account.did) {
+      sessionStorage.removeItem(mail.FIND_KEY);
+      const { session, subscribed } = await api<{ session: mail.Guest | null; subscribed: boolean }>("/link/find", {
+        token: await account.vouch(API),
+      });
+      if (!session || !same()) return;
+      known = { token: session.token, link: account.profile };
+      mail.setLinked(session.email, true, true);
+      mail.setGuest(session);
+      mail.setEmail(session.email);
+      if (subscribed) this.dispatchEvent(new CustomEvent("subscribed", { bubbles: true, detail: session.email }));
+    }
+  }
+
+  /** One at a time, and never in the way: commenting works without it. */
+  private sync() {
+    syncing = syncing.then(() => this.syncLink()).catch((error) => console.warn("site-comments: link", error));
+  }
+
+  private commentAs(guest: boolean) {
+    return async () => {
+      this.asGuest = guest;
+      this.askEmail = !this.email;
+      if (guest) localStorage.setItem(AS_GUEST_KEY, "1");
+      else localStorage.removeItem(AS_GUEST_KEY);
+    };
+  }
+
+  /** Out of everything. Leaving the other one signed in would only surprise them. */
+  private signOutButton() {
+    return this.button("Sign out", async () => {
+      const { account, guest } = this;
+      this.account = this.guest = null;
+      this.asGuest = false;
+      this.email = "";
+      this.askEmail = true;
+      this.waiting = [];
+      localStorage.removeItem(OWNER_KEY);
+      localStorage.removeItem(AS_GUEST_KEY);
+      mail.setEmail("");
+      mail.setGuest(null);
+      await Promise.all([account?.signOut(), guest && api("/email/signout", {}, guest.token)]);
+    });
   }
 
   /** `write` puts the comment where its author keeps them, and says whether it is shown. */
@@ -573,7 +680,7 @@ class SiteComments extends Base {
     try {
       const status = await sent();
       if (!here()) return;
-      if (this.confirm) {
+      if (this.confirm && !this.author) {
         this.notice = "Thanks! Your comment will appear once it's approved.";
       } else if (status === "pending") {
         this.notice =
@@ -637,7 +744,7 @@ class SiteComments extends Base {
   }
 
   private comment(c: Comment, replyTo?: string) {
-    const mine = (this.account?.did ?? this.guest?.person) === c.did;
+    const mine = [this.account?.did, this.guest?.person].includes(c.did);
     const moderate = this.canModerate && !mine;
     // We only have permission for our own kind of record.
     const ours = isGuest(c.did) || c.uri.split("/")[3] === this.settings?.collection;
@@ -726,6 +833,30 @@ class SiteComments extends Base {
     );
   }
 
+  private get accountName() {
+    return this.account ? mail.accountName(this.account.profile) : "";
+  }
+
+  private accountForm() {
+    const { otherAddress } = this;
+    return h(
+      "div",
+      { class: "who" },
+      h(
+        "p",
+        { class: "hint" },
+        `Commenting as ${this.accountName}. `,
+        otherAddress && this.button(`Use ${otherAddress} instead`, this.commentAs(true)),
+      ),
+      h(
+        "div",
+        { class: "row" },
+        this.button(this.busy ? "Posting…" : "Post comment", () => this.post(), "primary"),
+        this.signOutButton(),
+      ),
+    );
+  }
+
   private guestForm() {
     const field = (label: string, key: "name" | "email", props: Partial<HTMLInputElement>) => {
       const input = h("input", { name: key, value: this[key], required: true, disabled: this.busy, ...props });
@@ -735,6 +866,7 @@ class SiteComments extends Base {
       return h("label", {}, h("span", {}, label), input);
     };
     const { guest, askEmail } = this;
+    const linkedAccount = known?.token === guest?.token ? known?.link : null;
     const address = guest?.email ?? (askEmail ? null : this.email);
     const website = h("input", { name: "website", tabIndex: -1, autocomplete: "off" });
     const form = h(
@@ -744,15 +876,7 @@ class SiteComments extends Base {
       !address && field("Email (never shown)", "email", { type: "email", autocomplete: "email" }),
       h("div", { class: "trap", ariaHidden: "true" }, website),
       h("button", { type: "submit", class: "primary", disabled: this.busy }, this.busy ? "One moment…" : "Post comment"),
-      guest &&
-        this.button("Sign out", async () => {
-          this.guest = null;
-          this.email = "";
-          this.askEmail = true;
-          mail.setEmail("");
-          mail.setGuest(null);
-          await api("/email/signout", {}, guest.token);
-        }),
+      (guest || this.account) && this.signOutButton(),
     );
     let proof: HTMLInputElement | null = null;
     if (!address && mail.isNative()) {
@@ -794,20 +918,27 @@ class SiteComments extends Base {
               requestAnimationFrame(() => this.root.querySelector<HTMLInputElement>("[type=email]")?.select());
             }),
         ),
-      form,
-      !guest && h("p", { class: "or" }, "or"),
-      !guest &&
-        this.signInForm(
-          () => `atproto repo:${this.settings!.collection}?action=create&action=delete`,
-          () => this.saveDraft({ ...this.unsent, sendUntil: Date.now() + SIGN_IN_TIME }),
+      this.account && h("p", { class: "hint" }, this.button(`Use ${this.accountName} instead`, this.commentAs(false))),
+      guest &&
+        !this.account &&
+        linkedAccount &&
+        h(
+          "p",
+          { class: "hint" },
+          this.button(`Use ${mail.accountName(linkedAccount)} instead`, () => this.signInToComment(linkedAccount.did)),
         ),
+      form,
+      !guest && !this.account && h("p", { class: "or" }, "or"),
+      !guest &&
+        !this.account &&
+        this.signInForm((account) => this.signInToComment(account, Date.now() + SIGN_IN_TIME)),
     );
   }
 
   /** Shown after commenting with an address that isn't confirmed yet. */
   private confirmation() {
     const { confirm } = this;
-    if (!confirm || this.account || this.guest) return null;
+    if (!confirm || this.author || this.guest) return null;
     const { method, email, emailed, receipt } = confirm;
     const why = "Then your picture can be shown, and you can delete your comments.";
     const provider = method === "google" ? "Google" : method === "microsoft" ? "Microsoft" : null;
@@ -867,20 +998,9 @@ class SiteComments extends Base {
           h("blockquote", {}, shorten(this.quote.exact)),
         ),
       area,
-      this.account
-        ? h(
-            "div",
-            { class: "row" },
-            this.button(this.busy ? "Posting…" : "Post comment", () => this.post(), "primary"),
-            this.button("Sign out", async () => {
-              await this.account!.signOut();
-              localStorage.removeItem(OWNER_KEY);
-              this.account = null;
-              this.waiting = [];
-            }),
-          )
-        : this.guestForm(),
-      !this.account &&
+      this.restoring ? h("p", { class: "hint" }, "Signing you in…") : this.author ? this.accountForm() : this.guestForm(),
+      !this.restoring &&
+        !this.account &&
         !this.guest &&
         h(
           "details",
@@ -1009,7 +1129,15 @@ class SiteCommentsQueue extends Base {
           : subscribed
             ? "You'll get an email when there's a new post. "
             : "We couldn't sign you up for emails just now, so please try that again. ";
-      return [h("h2", {}, "Thanks, that's confirmed"), h("p", {}, `${emails}You can now comment as ${session.email} in this browser.`), goBack];
+      return [h("h2", {}, "Thanks, that's confirmed"), h(
+          "p",
+          {},
+          emails,
+          !localStorage.getItem(SIGNED_IN_KEY)
+            ? `You can now comment as ${session.email} in this browser.`
+            : `Your comments still come from ${mail.accountName(mail.getProfile() ?? { handle: null })}.` +
+                (mail.isLinked(session.email) ? "" : ` You can switch to ${session.email} below any post.`),
+        ), goBack];
     }
     const boxes = others.map((c) => h("input", { type: "checkbox", checked: true, value: c.uri }));
     return [
@@ -1071,16 +1199,13 @@ class SiteCommentsQueue extends Base {
     const email = this.emailView();
     if (email) return email;
     if (!this.settings) return [this.messages()];
-    if (!this.canModerate) {
-      const { collection, overrideCollection, decisionCollection } = this.settings;
-      const write = "?action=create&action=delete";
+    // The owner has to sign in again if they last did before we asked for what this needs.
+    if (!this.canModerate || !this.account!.canVouch) {
       return [
         h("h2", {}, "Moderate comments"),
         h("p", { class: "hint" }, "This page is for the site owner."),
         this.messages(),
-        this.signInForm(() =>
-          ["atproto", ...[collection, overrideCollection, decisionCollection].map((c) => `repo:${c}${write}`)].join(" "),
-        ),
+        this.signInForm((account) => this.signIn(account, true)),
       ];
     }
     const labels = { trust: "Approved", block: "Blocked", hide: "Hidden", show: "Approved comment by" };

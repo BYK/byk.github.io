@@ -69,6 +69,18 @@ The browser remembers the address, and the site's email sign-up form shares it (
 `setEmail` in `widget/email.ts`), so nobody types it twice. A remembered address proves nothing, so
 the comment still needs confirming.
 
+Somebody can be signed in with an account and use an email address too. If the account has that same
+address, the site treats them as one person, and comments come from the account. If not, the sign-up
+form asks. Signing in asks for `account:email` for this, which people can turn off.
+
+Anybody can run an account server that claims any address, so that alone proves nothing. The Worker
+only keeps a link (`src/links.ts`) once the address is confirmed and the browser has shown that the
+account is theirs too. For that it asks the account's server for a token that names this Worker
+(`src/vouch.ts`), which is atproto's usual way to tell a service who somebody is. Nothing is written to the
+account. It needs a permission (`src/service.ts`) that covers this Worker and this one method, and
+Bluesky describes it as "Authenticate". From then on, signing in with the account also signs them in with
+the address, in any browser. Links are private, and unlinking deletes them.
+
 Signing up for emails goes through this Worker too (`signUp` in `src/people.ts`), so confirming once is
 enough for both. Somebody who already confirmed is added to Loops at once. Anybody else gets a link
 that covers the sign-up and their comments, and the page it opens asks before signing them up.
@@ -112,8 +124,8 @@ password. They are public, like everything on atproto, and so are hidden comment
 accounts: this controls what the site shows, not what exists.
 
 Comments from people without an account are different. Before approval only the owner can read them.
-The owner's browser shows who it is with a short-lived record in the owner's account (`src/owner.ts`).
-They also exist nowhere else, so the `comments` and `people` tables can't be rebuilt.
+The owner's account server vouches for them, the same way as for links (`src/owner.ts`).
+They also exist nowhere else, so the `comments`, `people` and `links` tables can't be rebuilt.
 Everything else in the database can.
 
 ## Deploy
