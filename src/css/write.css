@@ -1,0 +1,509 @@
+/* The page for writing posts, /write. */
+.write {
+  --ink: var(--color-pacamara-dark);
+  --soft: color-mix(in srgb, var(--color-pacamara-primary) 70%, transparent);
+  --line: color-mix(in srgb, var(--color-pacamara-primary) 20%, transparent);
+  --paper: var(--color-pacamara-white);
+  --button: var(--color-pacamara-primary);
+  --button-ink: var(--color-pacamara-white);
+  color: var(--soft);
+
+  h1,
+  h2 {
+    color: var(--ink);
+    font-family: var(--font-pacamara-space);
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  h1 {
+    font-size: 2.25rem;
+  }
+
+  a:not(.main) {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  > p,
+  section > p {
+    margin-block: 1rem;
+  }
+
+  [data-posts] a,
+  .bar a {
+    text-decoration: none;
+  }
+
+  button,
+  a.main {
+    min-height: 44px;
+    padding: 0 1.1rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  button {
+    color: var(--ink);
+  }
+
+  a.main {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  button.main,
+  a.main {
+    border-color: transparent;
+    background: var(--button);
+    color: var(--button-ink);
+    font-weight: 700;
+  }
+
+  button.plain {
+    padding: 0;
+    border: 0;
+    color: inherit;
+    text-align: start;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-pacamara-secondary);
+    outline-offset: 2px;
+  }
+
+  /* 16px, or iPhones zoom in when they get the focus. */
+  input,
+  textarea {
+    width: 100%;
+    font-size: 1rem;
+    color: var(--ink);
+  }
+
+  label > input:not([type="file"]) {
+    min-height: 44px;
+    margin-top: 0.25rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: transparent;
+  }
+
+  /* Still there for password managers and keyboards. */
+  .away {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    opacity: 0;
+  }
+
+  [data-view="sign-in"] form {
+    position: relative;
+    display: grid;
+    gap: 1rem;
+    justify-items: start;
+    max-width: 28rem;
+    margin-block: 1.5rem;
+
+    label {
+      width: 100%;
+    }
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 1rem;
+  }
+
+  [data-posts] {
+    margin-bottom: 1.5rem;
+
+    a {
+      display: block;
+      padding-block: 0.9rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    strong {
+      display: block;
+      color: var(--ink);
+      font-size: 1.1rem;
+      line-height: 1.35;
+    }
+
+    a:hover strong {
+      text-decoration: underline;
+      text-decoration-color: var(--color-pacamara-accent);
+    }
+
+    .is-changed {
+      padding: 0.1rem 0.5rem;
+      border-radius: 999px;
+      background: var(--color-pacamara-accent);
+      color: var(--color-pacamara-dark);
+    }
+  }
+
+  .bar {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-inline: -1.75rem;
+    padding: 0.5rem 1.75rem;
+    background: var(--paper);
+
+    a {
+      margin-inline-end: auto;
+      padding-block: 0.6rem;
+    }
+  }
+
+  .status {
+    min-height: 1.5rem;
+    margin-block: 0 0.5rem;
+    font-size: 0.875rem;
+  }
+
+  .progress {
+    padding: 0.75rem 1rem;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--color-pacamara-secondary) 25%, transparent);
+    color: var(--ink);
+  }
+
+  .cover {
+    position: relative;
+    display: block;
+    margin-bottom: 1.25rem;
+    cursor: pointer;
+
+    img {
+      width: 100%;
+      max-height: 280px;
+      border-radius: 15px;
+      object-fit: cover;
+    }
+
+    span {
+      position: absolute;
+      right: 0.75rem;
+      bottom: 0.75rem;
+      padding: 0.5rem 1rem;
+      border-radius: 999px;
+      background: var(--paper);
+      color: var(--ink);
+    }
+
+    &.is-empty span {
+      position: static;
+      display: grid;
+      place-items: center;
+      height: 110px;
+      border: 2px dashed var(--line);
+      border-radius: 15px;
+    }
+
+    &:focus-within {
+      outline: 2px solid var(--color-pacamara-secondary);
+      outline-offset: 2px;
+      border-radius: 15px;
+    }
+  }
+
+  textarea {
+    display: block;
+    field-sizing: content;
+    min-height: 1lh;
+    resize: none;
+  }
+
+  /* The caret is enough here, as in the text below. */
+  textarea:focus-visible,
+  .cm-content:focus-visible {
+    outline: none;
+  }
+
+  [name="title"] {
+    font-family: var(--font-pacamara-space);
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  [name="intro"] {
+    margin-top: 0.75rem;
+    font-size: 1.1rem;
+    line-height: 1.5;
+  }
+
+  .details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+    gap: 1rem;
+    margin-block: 1.25rem;
+    font-size: 0.875rem;
+
+    @media (max-width: 640px) {
+      label:last-of-type {
+        grid-column: 1 / -1;
+      }
+    }
+  }
+
+  .tools {
+    position: sticky;
+    top: 60px;
+    z-index: 2;
+    display: flex;
+    overflow-x: auto;
+    border-block: 1px solid var(--line);
+    background: var(--paper);
+    scrollbar-width: none;
+
+    button {
+      flex: none;
+      width: 44px;
+      padding: 10px;
+      border: 0;
+      border-radius: 8px;
+    }
+
+    button:hover {
+      background: color-mix(in srgb, var(--color-pacamara-secondary) 25%, transparent);
+    }
+
+    path {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+  }
+
+  @media (pointer: coarse) {
+    padding-bottom: 80px;
+
+    .tools {
+      position: fixed;
+      inset: auto 0 0;
+      z-index: 30;
+      padding: 2px 8px max(2px, env(safe-area-inset-bottom));
+      border-bottom: 0;
+      transform: translateY(calc(-1 * var(--keyboard, 0px)));
+    }
+  }
+
+  .rest {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 1.5rem;
+    margin-top: 1.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--line);
+    font-size: 0.875rem;
+  }
+
+  dialog {
+    width: min(26rem, calc(100vw - 2rem));
+    margin: auto;
+    padding: 1.5rem;
+    border-radius: 15px;
+    background: var(--paper);
+    color: var(--soft);
+
+    &::backdrop {
+      background: rgb(0 14 20 / 0.5);
+    }
+
+    h2 {
+      font-size: 1.25rem;
+    }
+
+    p {
+      margin-block: 0.75rem 1.25rem;
+    }
+
+    div {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.6rem;
+    }
+  }
+
+  /* The editor. Close to how the post looks on the site. */
+  .text {
+    padding-block: 1rem;
+
+    .cm-editor {
+      outline: none;
+    }
+
+    .cm-scroller {
+      font-family: inherit;
+      line-height: 1.7;
+    }
+
+    .cm-content {
+      min-height: 40vh;
+      padding: 0;
+      caret-color: var(--ink);
+      font-size: 1.0625rem;
+    }
+
+    .cm-line {
+      padding: 0;
+    }
+  }
+
+  .md-marker,
+  .md-list-marker,
+  .md-glyph,
+  .md-definition,
+  .md-image {
+    color: color-mix(in srgb, currentColor 65%, transparent);
+    font-weight: 400;
+  }
+
+  .md-strong {
+    color: var(--ink);
+    font-weight: 700;
+  }
+
+  .md-emphasis {
+    font-style: italic;
+  }
+
+  .md-delete {
+    text-decoration: line-through;
+  }
+
+  .md-link {
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--color-pacamara-accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+  }
+
+  .md-heading {
+    color: var(--ink);
+    font-family: var(--font-pacamara-space);
+    font-weight: 700;
+    line-height: 1.35;
+  }
+
+  .md-heading-1 {
+    font-size: 1.75em;
+  }
+
+  .md-heading-2 {
+    font-size: 1.45em;
+  }
+
+  .md-heading-3 {
+    font-size: 1.2em;
+  }
+
+  .md-code,
+  .md-code-block,
+  .md-html,
+  .md-table,
+  .md-indent {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .md-code,
+  .md-code-block,
+  .md-html,
+  .md-table,
+  .md-definition {
+    font-size: 0.85em;
+  }
+
+  .md-code {
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--color-pacamara-secondary) 25%, transparent);
+  }
+
+  .cm-content .md-code-block {
+    padding-inline: 10px;
+    background: color-mix(in srgb, var(--color-pacamara-secondary) 15%, transparent);
+  }
+
+  .cm-content .md-quote {
+    padding-inline-start: 14px;
+    border-inline-start: 3px solid var(--color-pacamara-accent);
+  }
+
+  .cm-content .md-quote-2 {
+    padding-inline-start: 28px;
+  }
+
+  .cm-content .md-quote-3 {
+    padding-inline-start: 42px;
+  }
+
+  .cm-content .md-lazy {
+    padding-inline-start: 1.1em;
+  }
+
+  .md-glyph-bullet,
+  .md-glyph-number,
+  .md-glyph-task {
+    display: inline-block;
+    padding-inline-end: 0.45em;
+  }
+
+  .md-glyph-rule {
+    display: inline-block;
+    width: 100%;
+    border-top: 2px solid var(--line);
+    vertical-align: middle;
+  }
+
+  .md-footnote {
+    font-size: 0.9em;
+  }
+
+  .md-footnote-mark {
+    color: var(--ink);
+    font-size: 0.75em;
+    vertical-align: super;
+    line-height: 0;
+  }
+
+  .md-picture {
+    display: block;
+    max-width: 100%;
+    max-height: 60vh;
+    margin-block: 0.25rem;
+    border-radius: 8px;
+  }
+}
+
+.dark .write {
+  --ink: var(--color-pacamara-white);
+  --soft: color-mix(in srgb, var(--color-pacamara-white) 75%, transparent);
+  --line: color-mix(in srgb, var(--color-pacamara-white) 25%, transparent);
+  --paper: var(--color-pacamara-dark);
+  --button: var(--color-pacamara-accent);
+  --button-ink: var(--color-pacamara-dark);
+  color-scheme: dark;
+}

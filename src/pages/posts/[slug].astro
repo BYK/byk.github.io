@@ -38,6 +38,7 @@ const author = await getEntry(entry.data.author);
             <Tag tag={entry.data.tag} />
             <PublishDate date={entry.data.pubDate} />
             <ReadingInfo words={remarkPluginFrontmatter.words} />
+            <a data-owner hidden href={`/write/?post=${entry.filePath?.split("/").pop()}`} class="text-[16px]">Edit</a>
         </p>
     </div>
     {entry.data.banner &&

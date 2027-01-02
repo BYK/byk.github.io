@@ -23,6 +23,8 @@ jobs:
           node-version: 24
       - name: Build the site
         run: pnpm install --frozen-lockfile && pnpm build
+      - name: Test reading and writing post files
+        run: node --test src/scripts/write/post.test.mjs
       - name: Test the photos Worker
         run: node --test workers/photos/worker.test.mjs
       - name: Check and test the comments Worker

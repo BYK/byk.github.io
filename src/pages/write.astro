@@ -1,0 +1,130 @@
+---
+/** Writing and editing posts from a browser. Only useful with a GitHub token for the repository. */
+import config from "../config.mjs";
+import Base from "../layouts/Base.astro";
+import "../css/write.css";
+
+// Drawn on a 24 by 24 grid, as lines.
+const tools = [
+  ["image", "Add an image", "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9h.01"],
+  ["heading", "Heading", "M6 5v14M18 5v14M6 12h12"],
+  ["bold", "Bold", "M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"],
+  ["italic", "Italic", "M10 5h8M6 19h8M14 5l-4 14"],
+  ["link", "Link", "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"],
+  ["bullets", "Bulleted list", "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"],
+  ["numbers", "Numbered list", "M10 6h10M10 12h10M10 18h10M4 4l1.5-.5V9M4 15.5c0-2 3-2 3 0 0 1.5-3 2-3 4h3"],
+  ["quote", "Quote", "M10 7H5v6h4c0 2-1 3-3 4M19 7h-5v6h4c0 2-1 3-3 4"],
+  ["code", "Code", "M8 7l-5 5 5 5M16 7l5 5-5 5"],
+  ["footnote", "Footnote", "M4 8v11M4 8l8 11M12 8v11M17 6l2-1.5V11"],
+  ["undo", "Undo", "M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3"],
+  ["redo", "Redo", "M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h3"],
+];
+---
+
+<Base postData={{ data: { title: "Write" } }}>
+  <main class="write mx-auto max-w-screen-md px-7 pb-10 min-h-[60vh]" data-write-page>
+    <p data-message role="status" hidden></p>
+    <noscript><p>This page needs JavaScript.</p></noscript>
+
+    <section data-view="sign-in" hidden>
+      <h1>Write</h1>
+      <p>
+        This is where I write my posts. It needs a GitHub token that can change{" "}
+        {config.repo.owner}/{config.repo.name}, and keeps it in this browser.
+      </p>
+      <form>
+        {/* Lets password managers save the token, and fill it in on other devices. */}
+        <input type="text" name="username" autocomplete="username" value={config.repo.owner} class="away" tabindex="-1" aria-hidden="true" />
+        <label>
+          GitHub token
+          <input type="password" name="token" autocomplete="current-password" required placeholder="github_pat_…" />
+        </label>
+        <button class="main">Sign in</button>
+      </form>
+      <p>
+        <a data-new-token target="_blank" rel="noreferrer">Make a token</a>, which opens GitHub with most of the form
+        filled in. Under “Repository access”, choose “Only select repositories” and pick {config.repo.name}.
+      </p>
+    </section>
+
+    <section data-view="list" hidden>
+      <div class="top">
+        <h1>Posts</h1>
+        <a data-new class="main">New post</a>
+      </div>
+      <ul data-posts></ul>
+      <button data-sign-out class="plain">Sign out</button>
+      <template data-entry>
+        <li>
+          <a>
+            <strong data-title></strong>
+            <small data-detail></small>
+          </a>
+        </li>
+      </template>
+    </section>
+
+    <section data-view="edit" hidden>
+      <div data-bar class="bar">
+        <a href="/write/">← Posts</a>
+        <button data-save type="button">Save draft</button>
+        <button data-publish type="button" class="main">Publish</button>
+      </div>
+      <p data-progress class="progress" role="status" hidden></p>
+      <p data-status class="status" role="status"></p>
+      <form autocomplete="off">
+        <label data-cover class="cover">
+          <img alt="" hidden />
+          <input type="file" class="away" />
+          <span></span>
+        </label>
+        <textarea name="title" rows="1" placeholder="Title" aria-label="Title" enterkeyhint="next"></textarea>
+        <textarea name="intro" rows="1" placeholder="Intro, shown in lists and previews" aria-label="Intro" enterkeyhint="next"></textarea>
+        <div class="details">
+          <label>Tag <input name="tag" list="tags" autocapitalize="none" /></label>
+          <label>Date <input name="pubDate" type="date" /><small>Empty for the day you publish</small></label>
+          <label>Address <input name="slug" autocapitalize="none" spellcheck="false" /><small>{new URL(config.url).host}/posts/…</small></label>
+          <datalist id="tags" data-tags></datalist>
+        </div>
+      </form>
+      <div data-tools class="tools" role="toolbar" aria-label="Formatting">
+        {
+          tools.map(([command, label, path]) => (
+            <button type="button" data-command={command} aria-label={label} title={label}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d={path} />
+              </svg>
+            </button>
+          ))
+        }
+      </div>
+      <input data-image-input type="file" multiple hidden />
+      <div data-editor class="text"></div>
+      <div class="rest">
+        <button data-discard type="button" class="plain">Discard changes on this device</button>
+        <button data-delete type="button" class="plain">Delete what is saved on GitHub</button>
+        <a data-file target="_blank" rel="noreferrer">See the file on GitHub</a>
+      </div>
+      <dialog>
+        <form method="dialog">
+          <h2></h2>
+          <p></p>
+          <div>
+            <button value="no">Cancel</button>
+            <button value="yes" class="main"></button>
+          </div>
+        </form>
+      </dialog>
+    </section>
+  </main>
+</Base>
+
+<script>
+  import { showWrite } from "../scripts/write/write";
+
+  // Runs on the first load and after every view transition.
+  document.addEventListener("astro:page-load", () => {
+    const root = document.querySelector<HTMLElement>("[data-write-page]");
+    if (root) void showWrite(root);
+  });
+</script>
