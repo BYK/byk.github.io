@@ -12,6 +12,8 @@ export default {
   photos: "https://photos.byk.im",
   // Stores and serves comments. See workers/comments.
   comments: "https://comments.byk.im",
+  // Where the posts are, for writing them at /write.
+  repo: { owner: "BYK", name: "byk.github.io", branch: "master" },
   // Lets Chrome confirm commenters' email addresses. See workers/comments/README.md.
   // Runs out on 2 March 2027.
   chromeTrialToken:

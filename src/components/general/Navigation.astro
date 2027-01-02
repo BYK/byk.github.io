@@ -6,5 +6,21 @@
         <li>
             <a href="/photos/" class="opacity-60 text-pacamara-primary hover:opacity-100 hover:text-pacamara-accent transition-all duration-300 dark:text-white dark:hover:text-pacamara-accent">Photos</a>
         </li>
+        <li data-owner hidden>
+            <a href="/write/" class="opacity-60 text-pacamara-primary hover:opacity-100 hover:text-pacamara-accent transition-all duration-300 dark:text-white dark:hover:text-pacamara-accent">Write</a>
+        </li>
     </ul>
 </nav>
+
+<script>
+    import { TOKEN_KEY } from "../../scripts/write/token";
+
+    // What is only useful to somebody who signed in at /write/ on this device.
+    const showOwnerLinks = () => {
+        for (const link of document.querySelectorAll<HTMLElement>("[data-owner]")) {
+            link.hidden = !localStorage.getItem(TOKEN_KEY);
+        }
+    };
+    document.addEventListener("astro:page-load", showOwnerLinks);
+    document.addEventListener("write:signed-in", showOwnerLinks);
+</script>
